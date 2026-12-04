@@ -2,6 +2,27 @@
 #include <algorithm>
 
 Store g_store;
+Settings g_cfg;
+
+ws unitName() { return g_cfg.rial ? L"ریال" : L"تومان"; }
+ws keyName(int vk) {
+    if (vk >= VK_F1 && vk <= VK_F12) return L"F" + std::to_wstring(vk - VK_F1 + 1);
+    switch (vk) {
+    case VK_DELETE: return L"Delete";
+    case VK_INSERT: return L"Insert";
+    case VK_HOME: return L"Home";
+    case VK_END: return L"End";
+    case VK_PRIOR: return L"Page Up";
+    case VK_NEXT: return L"Page Down";
+    case VK_PAUSE: return L"Pause";
+    }
+    return L"?";
+}
+bool keyAllowed(int vk) {
+    return (vk >= VK_F8 && vk <= VK_F12) || vk == VK_DELETE || vk == VK_INSERT || vk == VK_HOME || vk == VK_END ||
+           vk == VK_PRIOR || vk == VK_NEXT || vk == VK_PAUSE;
+}
+bool keyIsEditing(int vk) { return vk == VK_DELETE || vk == VK_INSERT || vk == VK_HOME || vk == VK_END; }
 
 // ---------------------------------------------------------------- text
 std::string toUtf8(const ws& s) {
@@ -186,6 +207,10 @@ ws jalaliLong(const SYSTEMTIME& in) {
     JDate j = jalaliOf(st);
     return ws(wd[st.wDayOfWeek % 7]) + L" " + num(j.d) + L" " + jalaliMonthName(j.m) + L" " + num(j.y);
 }
+ws jalaliShort(const SYSTEMTIME& st) {
+    JDate j = jalaliOf(st);
+    return num(j.d) + L" " + jalaliMonthName(j.m) + L" " + num(j.y);
+}
 SYSTEMTIME addDays(SYSTEMTIME st, int days) {
     st.wHour = 12; st.wMinute = 0; st.wSecond = 0; st.wMilliseconds = 0;
     FILETIME ft;
@@ -323,13 +348,18 @@ bool Store::init() {
         if (!(ensureDir(dir) && writable(dir))) return false;
     }
     dir += L"\\";
-    loadProducts();
+    reloadAll();
     backup();
+    return true;
+}
+void Store::reloadAll() {
+    loadSettings();
+    loadProducts();
+    loadDebts();
     SYSTEMTIME now;
     GetLocalTime(&now);
     JDate j = jalaliOf(now);
     loadMonth(j.y, j.m, cur);
-    return true;
 }
 void Store::reindex() {
     codeMap.clear();
@@ -453,27 +483,35 @@ bool Store::remove(int id) {
     reindex();
     return saveProducts();
 }
+static std::vector<ws> listFiles(const ws& pattern) {
+    std::vector<ws> files;
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW(pattern.c_str(), &fd);
+    if (h != INVALID_HANDLE_VALUE) {
+        do {
+            if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) files.push_back(fd.cFileName);
+        } while (FindNextFileW(h, &fd));
+        FindClose(h);
+    }
+    std::sort(files.begin(), files.end());
+    return files;
+}
+// Automatic daily copy of the product list and the pay-later accounts (newest 30 kept).
 void Store::backup() {
-    std::string raw;
-    if (!readFile(dir + L"kala.txt", raw) || raw.size() < 8) return;
     ws bdir = dir + L"backup";
     if (!ensureDir(bdir)) return;
     SYSTEMTIME st;
     GetLocalTime(&st);
-    wchar_t name[64];
-    wsprintfW(name, L"\\kala-%04d%02d%02d.txt", st.wYear, st.wMonth, st.wDay);
-    ws target = bdir + name;
-    if (GetFileAttributesW(target.c_str()) == INVALID_FILE_ATTRIBUTES) writeFileAtomic(target, raw);
-    // keep the newest 30
-    std::vector<ws> files;
-    WIN32_FIND_DATAW fd;
-    HANDLE h = FindFirstFileW((bdir + L"\\kala-*.txt").c_str(), &fd);
-    if (h != INVALID_HANDLE_VALUE) {
-        do { files.push_back(fd.cFileName); } while (FindNextFileW(h, &fd));
-        FindClose(h);
+    for (const wchar_t* base : { L"kala", L"nesiye" }) {
+        std::string raw;
+        if (!readFile(dir + base + L".txt", raw) || raw.size() < 8) continue;
+        wchar_t name[64];
+        wsprintfW(name, L"\\%s-%04d%02d%02d.txt", base, st.wYear, st.wMonth, st.wDay);
+        ws target = bdir + name;
+        if (GetFileAttributesW(target.c_str()) == INVALID_FILE_ATTRIBUTES) writeFileAtomic(target, raw);
+        std::vector<ws> files = listFiles(bdir + L"\\" + base + L"-*.txt");
+        for (size_t i = 0; i + 30 < files.size(); i++) DeleteFileW((bdir + L"\\" + files[i]).c_str());
     }
-    std::sort(files.begin(), files.end());
-    for (size_t i = 0; i + 30 < files.size(); i++) DeleteFileW((bdir + L"\\" + files[i]).c_str());
 }
 
 ws Store::monthPath(int jy, int jm) {
@@ -538,4 +576,232 @@ bool Store::voidSale(int jy, int jm, int id) {
     if (cur.jy == jy && cur.jm == jm)
         for (auto& s : cur.sales) if (s.id == id) s.voided = true;
     return true;
+}
+
+// ---------------------------------------------------------------- pay-later accounts
+static void parseStamp(const ws& d, const ws& t, SYSTEMTIME& st) {
+    int y = 0, mo = 0, da = 0, hh = 0, mi = 0, ss = 0;
+    swscanf(d.c_str(), L"%d-%d-%d", &y, &mo, &da);
+    swscanf(t.c_str(), L"%d:%d:%d", &hh, &mi, &ss);
+    st = SYSTEMTIME();
+    st.wYear = (WORD)y; st.wMonth = (WORD)mo; st.wDay = (WORD)da;
+    st.wHour = (WORD)hh; st.wMinute = (WORD)mi; st.wSecond = (WORD)ss;
+}
+static ws stamp(const SYSTEMTIME& st) {
+    wchar_t b[64];
+    wsprintfW(b, L"%04d-%02d-%02d\t%02d:%02d:%02d", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
+    return b;
+}
+bool Store::loadDebts() {
+    debtors.clear();
+    nextDebtor = nextEntry = 1;
+    std::string raw;
+    if (!readFile(dir + L"nesiye.txt", raw)) return false;
+    for (auto& r : parseLines(raw)) {
+        if (r[0] == L"N" && r.size() >= 3) {
+            Debtor d;
+            d.id = (int)parseNum(r[1]);
+            d.name = r[2];
+            if (d.id <= 0 || debtor(d.id)) continue;
+            d.norm = normName(d.name);
+            d.skey = sortKey(d.norm);
+            debtors.push_back(d);
+            if (d.id >= nextDebtor) nextDebtor = d.id + 1;
+        } else if ((r[0] == L"E" && r.size() >= 8) || (r[0] == L"Y" && r.size() >= 6)) {
+            Debtor* d = debtor((int)parseNum(r[1]));
+            if (!d) continue;
+            DebtEntry e;
+            e.id = (int)parseNum(r[2]);
+            parseStamp(r[3], r[4], e.t);
+            e.price = parseNum(r[5]);
+            if (r[0] == L"E") { e.qty = (int)parseNum(r[6]); e.name = r[7]; }
+            else e.payment = true;
+            if (e.qty < 1) e.qty = 1;
+            d->entries.push_back(e);
+            if (e.id >= nextEntry) nextEntry = e.id + 1;
+        }
+    }
+    return true;
+}
+bool Store::saveDebts() {
+    ws out;
+    out += (wchar_t)0xFEFF;
+    for (auto& d : debtors) {
+        out += L"N\t" + std::to_wstring(d.id) + L"\t" + d.name + L"\r\n";
+        for (auto& e : d.entries) {
+            ws head = std::to_wstring(d.id) + L"\t" + std::to_wstring(e.id) + L"\t" + stamp(e.t) + L"\t" + std::to_wstring(e.price);
+            if (e.payment) out += L"Y\t" + head + L"\r\n";
+            else out += L"E\t" + head + L"\t" + std::to_wstring(e.qty) + L"\t" + e.name + L"\r\n";
+        }
+    }
+    return writeFileAtomic(dir + L"nesiye.txt", toUtf8(out));
+}
+Debtor* Store::debtor(int id) {
+    for (auto& d : debtors) if (d.id == id) return &d;
+    return nullptr;
+}
+Debtor* Store::debtorByName(const ws& name) {
+    ws n = normName(name);
+    for (auto& d : debtors) if (d.norm == n) return &d;
+    return nullptr;
+}
+std::vector<int> Store::searchDebtors(const ws& text) {
+    std::vector<ws> tokens = splitTokens(normName(text));
+    std::vector<const Debtor*> hits;
+    for (auto& d : debtors) if (tokens.empty() || matchTokens(d.norm, tokens)) hits.push_back(&d);
+    std::sort(hits.begin(), hits.end(), [](const Debtor* a, const Debtor* b) {
+        return a->skey != b->skey ? a->skey < b->skey : a->id < b->id;
+    });
+    std::vector<int> ids;
+    for (auto* d : hits) ids.push_back(d->id);
+    return ids;
+}
+int Store::addDebtor(const ws& name) {
+    Debtor d;
+    d.id = nextDebtor++;
+    d.name = clean(name);
+    d.norm = normName(d.name);
+    d.skey = sortKey(d.norm);
+    debtors.push_back(d);
+    saveDebts();
+    return d.id;
+}
+bool Store::removeDebtor(int id) {
+    for (size_t i = 0; i < debtors.size(); i++) {
+        if (debtors[i].id == id) {
+            debtors.erase(debtors.begin() + i);
+            return saveDebts();
+        }
+    }
+    return false;
+}
+bool Store::addDebts(int did, const std::vector<SaleItem>& its, const SYSTEMTIME* at) {
+    Debtor* d = debtor(did);
+    if (!d) return false;
+    SYSTEMTIME st;
+    if (at) st = *at; else GetLocalTime(&st);
+    for (auto& it : its) {
+        DebtEntry e;
+        e.id = nextEntry++;
+        e.t = st;
+        e.name = clean(it.name);
+        e.price = it.price;
+        e.qty = it.qty < 1 ? 1 : it.qty;
+        d->entries.push_back(e);
+    }
+    return saveDebts();
+}
+bool Store::addPayment(int did, i64 amount, const SYSTEMTIME* at) {
+    Debtor* d = debtor(did);
+    if (!d || amount <= 0) return false;
+    DebtEntry e;
+    e.id = nextEntry++;
+    if (at) e.t = *at; else GetLocalTime(&e.t);
+    e.payment = true;
+    e.price = amount;
+    d->entries.push_back(e);
+    return saveDebts();
+}
+bool Store::removeEntry(int did, int eid) {
+    Debtor* d = debtor(did);
+    if (!d) return false;
+    for (size_t i = 0; i < d->entries.size(); i++) {
+        if (d->entries[i].id == eid) {
+            d->entries.erase(d->entries.begin() + i);
+            return saveDebts();
+        }
+    }
+    return false;
+}
+i64 Store::totalDebt() {
+    i64 t = 0;
+    for (auto& d : debtors) t += d.balance();
+    return t;
+}
+
+// ---------------------------------------------------------------- settings
+bool Store::loadSettings() {
+    g_cfg = Settings();
+    std::string raw;
+    if (!readFile(dir + L"tanzimat.txt", raw)) return false;
+    for (auto& r : parseLines(raw)) {
+        if (r.size() < 2) continue;
+        if (r[0] == L"vahed") g_cfg.rial = r[1] == L"rial";
+        else if (r[0] == L"kelid_hazf" && keyAllowed((int)parseNum(r[1]))) g_cfg.keyDel = (int)parseNum(r[1]);
+        else if (r[0] == L"kelid_pak" && keyAllowed((int)parseNum(r[1]))) g_cfg.keyClear = (int)parseNum(r[1]);
+    }
+    if (g_cfg.keyDel == g_cfg.keyClear) { g_cfg.keyDel = VK_DELETE; g_cfg.keyClear = VK_F8; }
+    return true;
+}
+bool Store::saveSettings() {
+    ws out;
+    out += (wchar_t)0xFEFF;
+    out += ws(L"vahed\t") + (g_cfg.rial ? L"rial" : L"toman") + L"\r\n";
+    out += L"kelid_hazf\t" + std::to_wstring(g_cfg.keyDel) + L"\r\n";
+    out += L"kelid_pak\t" + std::to_wstring(g_cfg.keyClear) + L"\r\n";
+    return writeFileAtomic(dir + L"tanzimat.txt", toUtf8(out));
+}
+
+// ---------------------------------------------------------------- one-file backup
+static const char BACKUP_MAGIC[] = "SANDOGH-BACKUP\t1\r\n";
+static bool backupName(const ws& n) {   // only our own flat file names are accepted
+    if (n.empty() || n.size() > 40) return false;
+    for (wchar_t c : n) if (!((c >= L'a' && c <= L'z') || (c >= L'0' && c <= L'9') || c == L'-' || c == L'.')) return false;
+    if (n.size() < 5 || n.compare(n.size() - 4, 4, L".txt") != 0) return false;
+    return n == L"kala.txt" || n == L"nesiye.txt" || n == L"tanzimat.txt" || n.compare(0, 7, L"forush-") == 0;
+}
+bool Store::backupTo(const ws& path) {
+    std::vector<ws> names = { L"kala.txt", L"nesiye.txt", L"tanzimat.txt" };
+    for (auto& f : listFiles(dir + L"forush-*.txt")) names.push_back(f);
+    std::string out = BACKUP_MAGIC;
+    for (auto& n : names) {
+        std::string raw;
+        if (!backupName(n) || !readFile(dir + n, raw)) continue;
+        out += "FILE\t" + toUtf8(n) + "\t" + std::to_string(raw.size()) + "\r\n";
+        out += raw;
+        out += "\r\n";
+    }
+    return writeFileAtomic(path, out);
+}
+bool Store::restoreFrom(const ws& path) {
+    std::string raw;
+    if (!readFile(path, raw)) return false;
+    size_t magic = sizeof(BACKUP_MAGIC) - 1;
+    if (raw.size() < magic || raw.compare(0, magic, BACKUP_MAGIC) != 0) return false;
+    // read everything first; touch nothing unless the whole file is sound
+    std::vector<std::pair<ws, std::string>> files;
+    size_t pos = magic;
+    while (pos < raw.size()) {
+        size_t eol = raw.find("\r\n", pos);
+        if (eol == std::string::npos) return false;
+        std::string head = raw.substr(pos, eol - pos);
+        if (head.compare(0, 5, "FILE\t") != 0) return false;
+        size_t tab = head.find('\t', 5);
+        if (tab == std::string::npos) return false;
+        ws name = fromUtf8(head.substr(5, tab - 5));
+        std::string num = head.substr(tab + 1);
+        if (num.empty() || num.size() > 9) return false;
+        size_t size = 0;
+        for (char c : num) { if (c < '0' || c > '9') return false; size = size * 10 + (size_t)(c - '0'); }
+        pos = eol + 2;
+        if (!backupName(name) || pos + size + 2 > raw.size()) return false;
+        files.push_back({ name, raw.substr(pos, size) });
+        pos += size + 2;
+    }
+    if (files.empty()) return false;
+    // keep a copy of what is here now, then replace
+    ensureDir(dir + L"backup");
+    SYSTEMTIME st;
+    GetLocalTime(&st);
+    wchar_t keep[96];
+    wsprintfW(keep, L"backup\\ghabl-az-bazgardani-%04d%02d%02d-%02d%02d%02d.sbk", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
+    backupTo(dir + keep);
+    DeleteFileW((dir + L"kala.txt").c_str());
+    DeleteFileW((dir + L"nesiye.txt").c_str());
+    DeleteFileW((dir + L"tanzimat.txt").c_str());
+    for (auto& f : listFiles(dir + L"forush-*.txt")) DeleteFileW((dir + f).c_str());
+    bool ok = true;
+    for (auto& f : files) ok = writeFileAtomic(dir + f.first, f.second) && ok;
+    reloadAll();
+    return ok;
 }

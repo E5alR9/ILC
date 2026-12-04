@@ -210,6 +210,11 @@ static void btnPaint(HWND h, BtnData* d, HDC dc, const RECT& r) {
         else { fill = d->hover ? th::hover : d->bg; border = fill; fg = th::muted; }
         break;
     case BK_LINK: fill = d->hover ? th::primaryL : d->bg; border = fill; fg = th::primary; break;
+    case BK_TOGGLE:
+        if (d->sel) { fill = th::primaryL; border = th::primary; fg = th::primary; }
+        else { fill = d->hover ? th::hover : th::card; fg = th::muted; }
+        break;
+    case BK_AMBER: fill = d->down ? th::amberL : d->hover ? RGB(255, 249, 225) : th::card; border = RGB(245, 180, 80); fg = th::amberD; break;
     default: fill = d->down ? th::line : d->hover ? th::hover : th::card; break;
     }
     if (!en) { fill = th::disabledBg; border = fill; fg = th::faint; }
@@ -217,7 +222,8 @@ static void btnPaint(HWND h, BtnData* d, HDC dc, const RECT& r) {
     if (focus) {
         RECT in = r;
         InflateRect(&in, -3, -3);
-        HPEN pn = CreatePen(PS_DOT, 1, d->kind == BK_NEUTRAL || d->kind == BK_DANGER_GHOST || d->kind == BK_LINK ? th::muted : RGB(255, 255, 255));
+        bool solid = d->kind == BK_PRIMARY || d->kind == BK_GREEN || d->kind == BK_DANGER;
+        HPEN pn = CreatePen(PS_DOT, 1, solid ? RGB(255, 255, 255) : th::muted);
         HGDIOBJ op = SelectObject(dc, pn), ob = SelectObject(dc, GetStockObject(NULL_BRUSH));
         SetBkMode(dc, TRANSPARENT);
         RoundRect(dc, in.left, in.top, in.right, in.bottom, 10, 10);
@@ -232,6 +238,7 @@ static void btnPaint(HWND h, BtnData* d, HDC dc, const RECT& r) {
         hr.left += 10;
         hr.right = hr.left + 34;
         COLORREF hc = (d->kind == BK_PRIMARY || d->kind == BK_GREEN || d->kind == BK_DANGER) && en ? RGB(220, 240, 228) : th::faint;
+        hr.right = hr.left + 70;
         HGDIOBJ o = SelectObject(dc, th::fSmall);
         SetTextColor(dc, hc);
         SetBkMode(dc, TRANSPARENT);
@@ -344,6 +351,11 @@ static ws windowText(HWND h) {
 }
 static EditData* ed(HWND h) { return (EditData*)GetPropW(h, L"sd"); }
 
+// Inside a text box the thousands mark is the Arabic one (U+066C); it shapes together with Persian digits.
+static ws editMoney(ws s) {
+    for (auto& c : s) if (c == L',') c = (wchar_t)0x066C;
+    return s;
+}
 static void reformatNumber(HWND h, EditData* d) {
     if (d->busy) return;
     wchar_t b[64];
@@ -355,7 +367,7 @@ static void reformatNumber(HWND h, EditData* d) {
     dg = dg.substr(z);
     size_t maxLen = d->mode == EM_INT ? 4 : 11;
     if (dg.size() > maxLen) dg.resize(maxLen);
-    ws out = dg.empty() ? L"" : (d->mode == EM_INT ? num(parseNum(dg)) : money(parseNum(dg)));
+    ws out = dg.empty() ? L"" : (d->mode == EM_INT ? num(parseNum(dg)) : editMoney(money(parseNum(dg))));
     if (out != cur) {
         d->busy = true;
         SetWindowTextW(h, out.c_str());
@@ -474,7 +486,9 @@ bool Field::takeScan(ws& code) {
     set(before);
     return true;
 }
-void Field::set(const ws& s) {
+void Field::set(const ws& text) {
+    EditData* d = ed(edit);
+    ws s = d && d->mode == EM_MONEY ? editMoney(text) : text;
     SetWindowTextW(edit, s.c_str());
     SendMessageW(edit, EM_SETSEL, s.size(), s.size());
 }
@@ -627,7 +641,8 @@ void ListCtl::paint(HDC dc, const RECT& c) {
                 tr.left += 10; tr.right -= 10;
                 UINT fl = cols[k].align == AL_START ? TR : cols[k].align == AL_CENTER ? TC : TL;
                 if (st & ST_LTR) fl &= ~DT_RTLREADING;
-                COLORREF fg = (st & ST_MUTED) ? th::muted : (st & ST_PRIMARY) ? th::primary : th::text;
+                COLORREF fg = (st & ST_MUTED) ? th::muted : (st & ST_PRIMARY) ? th::primary : (st & ST_GREEN) ? th::greenD :
+                              (st & ST_RED) ? th::red : th::text;
                 drawText(dc, t, tr, (st & ST_BOLD) ? fontB : font, fg, fl);
             }
         }

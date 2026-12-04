@@ -63,6 +63,38 @@ struct Sale {
     i64 total = 0;
     bool voided = false;
 };
+// "nesiye": things a customer took and will pay for later
+struct DebtEntry {
+    int id = 0;
+    SYSTEMTIME t{};
+    bool payment = false;      // true: money the customer paid back
+    ws name;
+    i64 price = 0;             // unit price, or the paid amount
+    int qty = 1;
+    i64 amount() const { return payment ? price : price * qty; }
+};
+struct Debtor {
+    int id = 0;
+    ws name, norm, skey;
+    std::vector<DebtEntry> entries;
+    i64 balance() const {
+        i64 b = 0;
+        for (auto& e : entries) b += e.payment ? -e.amount() : e.amount();
+        return b;
+    }
+};
+struct Settings {
+    bool rial = false;          // show "ریال" instead of "تومان"
+    int keyDel = VK_DELETE;     // sale page: remove selected row
+    int keyClear = VK_F8;       // sale page: clear the whole list
+};
+extern Settings g_cfg;
+ws unitName();
+ws keyName(int vk);
+bool keyAllowed(int vk);       // keys the user may choose for shortcuts
+bool keyIsEditing(int vk);     // keys that also edit text (only act when the scan box is empty)
+ws jalaliShort(const SYSTEMTIME& st);      // ۱۳ آذر ۱۴۰۵
+
 struct Month {
     int jy = 0, jm = 0;
     std::vector<Sale> sales;
@@ -92,6 +124,29 @@ struct Store {
     bool loadMonth(int jy, int jm, Month& out);
     int addSale(const std::vector<SaleItem>& items, i64 total, const SYSTEMTIME* at = nullptr);
     bool voidSale(int jy, int jm, int id);
+
+    // pay-later accounts
+    std::vector<Debtor> debtors;
+    int nextDebtor = 1, nextEntry = 1;
+    bool loadDebts();
+    bool saveDebts();
+    Debtor* debtor(int id);
+    Debtor* debtorByName(const ws& name);
+    std::vector<int> searchDebtors(const ws& text);     // ids, sorted by name
+    int addDebtor(const ws& name);
+    bool removeDebtor(int id);
+    bool addDebts(int did, const std::vector<SaleItem>& items, const SYSTEMTIME* at = nullptr);
+    bool addPayment(int did, i64 amount, const SYSTEMTIME* at = nullptr);
+    bool removeEntry(int did, int eid);
+    i64 totalDebt();
+
+    bool loadSettings();
+    bool saveSettings();
+
+    // one-file backup of everything, for moving to another computer
+    bool backupTo(const ws& path);
+    bool restoreFrom(const ws& path);
+    void reloadAll();
 
     void reindex();
     void backup();

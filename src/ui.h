@@ -10,7 +10,8 @@ const COLORREF bg = RGB(243, 245, 248), card = RGB(255, 255, 255), line = RGB(22
                faint = RGB(156, 163, 175), primary = RGB(37, 99, 235), primaryD = RGB(29, 78, 216),
                primaryL = RGB(232, 240, 254), green = RGB(22, 163, 74), greenD = RGB(21, 128, 61),
                greenL = RGB(220, 252, 231), red = RGB(220, 38, 38), redD = RGB(185, 28, 28),
-               redL = RGB(254, 226, 226), hover = RGB(241, 243, 246), disabledBg = RGB(229, 231, 235);
+               redL = RGB(254, 226, 226), hover = RGB(241, 243, 246), disabledBg = RGB(229, 231, 235),
+               amber = RGB(217, 119, 6), amberD = RGB(180, 83, 9), amberL = RGB(254, 243, 199);
 }
 
 extern HINSTANCE g_inst;
@@ -28,7 +29,7 @@ int fontHeight(HFONT f);
 inline RECT rc(int l, int t, int r, int b) { RECT x = { l, t, r, b }; return x; }
 
 // ---- button ----
-enum { BK_NEUTRAL, BK_PRIMARY, BK_GREEN, BK_DANGER, BK_NAV, BK_DANGER_GHOST, BK_LINK };
+enum { BK_NEUTRAL, BK_PRIMARY, BK_GREEN, BK_DANGER, BK_NAV, BK_DANGER_GHOST, BK_LINK, BK_TOGGLE, BK_AMBER };
 HWND makeBtn(HWND parent, int id, const ws& text, int kind, bool focusable, COLORREF bg = th::bg);
 void btnSetSel(HWND b, bool sel);
 void btnSetText(HWND b, const ws& text);
@@ -56,7 +57,7 @@ struct Field {
 // ---- list ----
 enum { AL_START = 0, AL_CENTER = 1, AL_END = 2 };
 enum { CK_TEXT = 0, CK_BTN = 1 };
-enum { ST_BOLD = 1, ST_MUTED = 2, ST_DANGER = 4, ST_DISABLED = 8, ST_PRIMARY = 16, ST_LTR = 32 };
+enum { ST_BOLD = 1, ST_MUTED = 2, ST_DANGER = 4, ST_DISABLED = 8, ST_PRIMARY = 16, ST_LTR = 32, ST_GREEN = 64, ST_RED = 128 };
 struct Col { ws title; int w; int align; int kind; };   // w > 0: pixels, w < 0: flexible weight
 struct ListCtl {
     HWND h = 0;

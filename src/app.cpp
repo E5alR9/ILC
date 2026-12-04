@@ -1,11 +1,17 @@
 // Sandogh - a simple Persian point-of-sale for small shops (barcode scanner friendly).
 #include "ui.h"
 #include <windowsx.h>
+#include <commdlg.h>
 #include <algorithm>
 
 static HWND g_top = 0;
 static const wchar_t* APP_TITLE = L"صندوق فروشگاه";
-static const ws TOMAN = L"تومان";
+static ws priceTitle(const wchar_t* what) { return ws(what) + L" (" + unitName() + L")"; }
+static ws clock(const SYSTEMTIME& t) {
+    wchar_t b[16];
+    wsprintfW(b, L"%02d:%02d", t.wHour, t.wMinute);
+    return faDigits(b);
+}
 
 static ws quoted(const ws& s) { return L"«" + s + L"»"; }
 
@@ -28,7 +34,7 @@ struct PickDlg : Dialog {
         int y = titleH + 16 + (hint.empty() ? 0 : 30);
         search.place(rc(pad, y, dw - pad, y + 48));
         y += 48 + 10;
-        list.cols = { { L"نام کالا", -1, AL_START, CK_TEXT }, { L"قیمت (تومان)", 140, AL_CENTER, CK_TEXT } };
+        list.cols = { { L"نام کالا", -1, AL_START, CK_TEXT }, { priceTitle(L"قیمت"), 140, AL_CENTER, CK_TEXT } };
         list.focusable = false;
         list.empty = L"کالایی پیدا نشد";
         list.cell = [this](int r, int c) {
@@ -145,7 +151,7 @@ struct ProductDlg : Dialog {
     void build() override {
         Product* p = pid ? g_store.find(pid) : nullptr;
         fName.create(h, 1, th::fInput, L"مثلاً: شیر کاکائو", EM_TEXT, true);
-        fPrice.create(h, 2, th::fInput, L"قیمت به تومان", EM_MONEY, false);
+        fPrice.create(h, 2, th::fInput, L"قیمت به " + unitName(), EM_MONEY, false);
         fields.push_back(&fName);
         fields.push_back(&fPrice);
         int fh = quick ? 50 : 48;
@@ -201,7 +207,7 @@ struct ProductDlg : Dialog {
             drawText(dc, L"بارکد:  " + presetCode, rc(x0 + 14, yChip, x1 - 14, yChip + 44), th::fMedB, th::primary, TR);
         }
         drawText(dc, L"نام کالا", rc(x0, yName, x1, yName + 24), th::fBaseB, th::text, TR);
-        drawText(dc, L"قیمت (تومان)", rc(x0, yPrice, x1, yPrice + 24), th::fBaseB, th::text, TR);
+        drawText(dc, priceTitle(L"قیمت"), rc(x0, yPrice, x1, yPrice + 24), th::fBaseB, th::text, TR);
         if (yCodes) {
             drawText(dc, L"بارکدهای این کالا", rc(x0, yCodes, x1, yCodes + 24), th::fBaseB, th::text, TR);
             drawText(dc, L"هر طعم یا مدل، بارکد خودش را دارد", rc(x0, yCodes, x1 - 150, yCodes + 24), th::fSmall, th::faint, TL);
@@ -300,7 +306,7 @@ struct Line { int pid; ws name; i64 price; int qty; };
 struct SalePage : Win {
     Field scan;
     ListCtl list, sug;
-    HWND bCommit = 0, bClear = 0;
+    HWND bCommit = 0, bClear = 0, bCredit = 0;
     std::vector<Line> lines;
     std::vector<int> sugIds;
     bool sugOn = false;
@@ -360,7 +366,7 @@ struct SalePage : Win {
         sug.cell = [this](int r, int c) {
             Product* p = g_store.find(sugIds[r]);
             if (!p) return ws();
-            return c == 0 ? p->name : money(p->price) + L" " + TOMAN;
+            return c == 0 ? p->name : money(p->price) + L" " + unitName();
         };
         sug.style = [](int, int c) { return c == 1 ? (int)ST_MUTED : 0; };
         sug.onClick = [this]() {
@@ -379,6 +385,10 @@ struct SalePage : Win {
         btnSetHint(bCommit, L"F5");
         bClear = makeBtn(h, 102, L"پاک کردن لیست", BK_NEUTRAL, false, th::card);
         btnSetFont(bClear, th::fBase);
+        bCredit = makeBtn(h, 105, L"ثبت به حساب نسیه", BK_AMBER, false, th::card);
+        btnSetFont(bCredit, th::fBaseB);
+        btnSetHint(bCredit, L"F7");
+        applyCfg();
 
         scan.onKey([this](UINT m, WPARAM w, LPARAM) { return scanKey(m, w); });
         update();
@@ -395,9 +405,11 @@ struct SalePage : Win {
         list.place(rc(mx0, pad + 72, mx1, H - pad));
         int bx0 = panel.left + 20, bx1 = panel.right - 20, by = panel.bottom - 20;
         MoveWindow(bClear, bx0, by - 44, bx1 - bx0, 44, TRUE);
-        by -= 44 + 12;
-        MoveWindow(bCommit, bx0, by - 72, bx1 - bx0, 72, TRUE);
-        commitTop = by - 72;
+        by -= 44 + 10;
+        MoveWindow(bCredit, bx0, by - 44, bx1 - bx0, 44, TRUE);
+        by -= 44 + 10;
+        MoveWindow(bCommit, bx0, by - 68, bx1 - bx0, 68, TRUE);
+        commitTop = by - 68;
         placeSug();
     }
     void paint(HDC dc, const RECT&) override {
@@ -409,7 +421,7 @@ struct SalePage : Win {
         HFONT f = textWidth(dc, tot, th::fHuge) <= (x1 - x0) ? th::fHuge : th::fLarge;
         drawText(dc, tot, rc(x0, y, x1, y + 66), f, lines.empty() ? th::faint : th::text, TC);
         y += 66;
-        drawText(dc, TOMAN, rc(x0, y, x1, y + 26), th::fBase, th::muted, TC);
+        drawText(dc, unitName(), rc(x0, y, x1, y + 26), th::fBase, th::muted, TC);
         y += 42;
         fillRect(dc, rc(x0, y, x1, y + 1), th::line);
         y += 14;
@@ -440,9 +452,12 @@ struct SalePage : Win {
         list.setCount((int)lines.size());
         EnableWindow(bCommit, !lines.empty());
         EnableWindow(bClear, !lines.empty());
+        EnableWindow(bCredit, !lines.empty());
         redraw(&panel);
     }
+    void applyCfg() { btnSetHint(bClear, keyName(g_cfg.keyClear)); }
     void syncWithStore() {   // prices / names may have been edited on the products page
+        applyCfg();
         for (auto& l : lines) {
             Product* p = g_store.find(l.pid);
             if (p) { l.name = p->name; l.price = p->price; }
@@ -514,7 +529,7 @@ struct SalePage : Win {
         list.sel = -1;
         update();
         clearScan();
-        setToast(L"فروش ثبت شد", L"فاکتور " + num(id) + L"  —  " + money(t) + L" " + TOMAN, false);
+        setToast(L"فروش ثبت شد", L"فاکتور " + num(id) + L"  —  " + money(t) + L" " + unitName(), false);
         scan.focus();
     }
     void clearAll() {
@@ -527,6 +542,8 @@ struct SalePage : Win {
         }
         scan.focus();
     }
+
+    void toCredit();     // put this list on a customer's pay-later account
 
     // ---- suggestions (search by name) ----
     void placeSug() {
@@ -569,9 +586,6 @@ struct SalePage : Win {
         case VK_ESCAPE: if (sugOn) hideSug(); else clearScan(); return true;
         case VK_DOWN: if (sugOn) sug.moveSel(1); else list.moveSel(1); return true;
         case VK_UP: if (sugOn) sug.moveSel(-1); else list.moveSel(-1); return true;
-        case VK_DELETE:
-            if (GetWindowTextLengthW(scan.edit) == 0 && list.sel >= 0) { removeLine(list.sel); return true; }
-            return false;
         }
         return false;
     }
@@ -627,6 +641,7 @@ struct SalePage : Win {
             else SetTimer(h, 1, 160, 0);
         } else if (id == 101) { commit(); scan.focus(); }
         else if (id == 102) clearAll();
+        else if (id == 105) toCredit();
     }
     LRESULT proc(UINT m, WPARAM w, LPARAM l) override {
         switch (m) {
@@ -659,7 +674,7 @@ struct ProductsPage : Win {
         fields.push_back(&search);
         bNew = makeBtn(h, 201, L"+  کالای جدید", BK_PRIMARY, false);
         list.rowH = 46;
-        list.cols = { { L"نام کالا", -3, AL_START, CK_TEXT }, { L"قیمت (تومان)", 150, AL_CENTER, CK_TEXT },
+        list.cols = { { L"نام کالا", -3, AL_START, CK_TEXT }, { priceTitle(L"قیمت"), 150, AL_CENTER, CK_TEXT },
                       { L"بارکد", -2, AL_CENTER, CK_TEXT }, { L"", 104, AL_CENTER, CK_BTN } };
         list.empty = L"هنوز کالایی ثبت نشده است";
         list.cell = [this](int r, int c) -> ws {
@@ -710,6 +725,7 @@ struct ProductsPage : Win {
         drawText(dc, t, foot, th::fBase, th::muted, TR);
     }
     void refresh(int keepId = 0) {
+        list.cols[1].title = priceTitle(L"قیمت");
         ws q = trim(search.text());
         list.empty = g_store.items.empty() ? L"هنوز کالایی ثبت نشده است" : L"کالایی پیدا نشد";
         view = g_store.search(q);
@@ -771,7 +787,7 @@ struct ReportPage : Win {
         for (HWND b : { bPrev, bNext, bToday, bVoid }) btnSetFont(b, th::fBase);
         inv.focusable = true;
         inv.cols = { { L"شماره", 78, AL_CENTER, CK_TEXT }, { L"ساعت", 86, AL_CENTER, CK_TEXT },
-                     { L"تعداد", 70, AL_CENTER, CK_TEXT }, { L"مبلغ (تومان)", -1, AL_CENTER, CK_TEXT } };
+                     { L"تعداد", 70, AL_CENTER, CK_TEXT }, { priceTitle(L"مبلغ"), -1, AL_CENTER, CK_TEXT } };
         inv.empty = L"در این روز فروشی ثبت نشده";
         inv.cell = [this](int r, int c) -> ws {
             const Sale& s = mon.sales[view[r]];
@@ -846,7 +862,7 @@ struct ReportPage : Win {
         if (sameDay(day, now)) d += L" (امروز)";
         drawText(dc, d, dateR, th::fMedB, th::text, TC);
         JDate j = jalaliOf(day);
-        ws labels[3] = { L"فروش این روز (تومان)", L"تعداد فاکتورهای این روز", L"فروش ماه " + jalaliMonthName(j.m) + L" (تومان)" };
+        ws labels[3] = { priceTitle(L"فروش این روز"), L"تعداد فاکتورهای این روز", priceTitle((L"فروش ماه " + jalaliMonthName(j.m)).c_str()) };
         ws values[3] = { money(dayTotal), num((int)view.size()), money(monTotal) };
         for (int i = 0; i < 3; i++) {
             roundRect(dc, cards[i], 10, th::card, th::lineD);
@@ -867,6 +883,7 @@ struct ReportPage : Win {
         redraw();
     }
     void reload() {
+        inv.cols[3].title = priceTitle(L"مبلغ");
         JDate j = jalaliOf(day);
         g_store.loadMonth(j.y, j.m, mon);
         view.clear();
@@ -895,7 +912,7 @@ struct ReportPage : Win {
         else if (id == 302) { day = now; reload(); }
         else if (id == 303) {
             const Sale* s = current();
-            if (s && ask(g_top, L"حذف فاکتور", { L"فاکتور شماره " + num(s->id) + L" به مبلغ " + money(s->total) + L" " + TOMAN + L" حذف شود؟",
+            if (s && ask(g_top, L"حذف فاکتور", { L"فاکتور شماره " + num(s->id) + L" به مبلغ " + money(s->total) + L" " + unitName() + L" حذف شود؟",
                                                    L"این کار برگشت ندارد." }, L"بله، حذف کن", L"خیر", true, false) == 1) {
                 g_store.voidSale(mon.jy, mon.jm, s->id);
                 reload();
@@ -915,41 +932,697 @@ struct ReportPage : Win {
     }
 };
 
+
+// ================================================================ pay-later (nesiye) dialogs
+// Choose whose account a pay-later purchase goes on: pick from the list or type a new name.
+struct PersonPickDlg : Dialog {
+    Field name;
+    ListCtl list;
+    std::vector<int> view;
+    ws info;
+    int picked = 0;
+    HWND bNew = 0;
+    void refresh() {
+        view = g_store.searchDebtors(name.text());
+        list.top = 0;
+        list.setCount((int)view.size());
+        list.select(view.empty() ? -1 : 0);
+        ws t = trim(name.text());
+        EnableWindow(bNew, !t.empty() && !g_store.debtorByName(t));
+    }
+    void build() override {
+        name.create(h, 1, th::fInput, L"نام شخص را بنویسید…", EM_TEXT, true);
+        fields.push_back(&name);
+        int y = titleH + 14 + 30;
+        name.place(rc(pad, y, dw - pad, y + 50));
+        y += 50 + 10;
+        list.cols = { { L"نام", -1, AL_START, CK_TEXT }, { priceTitle(L"بدهی فعلی"), 160, AL_CENTER, CK_TEXT } };
+        list.empty = g_store.debtors.empty() ? L"هنوز کسی ثبت نشده — نام را بالا بنویسید" : L"این نام در لیست نیست — «شخص جدید» را بزنید";
+        list.cell = [this](int r, int c) {
+            Debtor* d = g_store.debtor(view[r]);
+            if (!d) return ws();
+            return c == 0 ? d->name : money(d->balance());
+        };
+        list.onAct = [this](int r) { choose(r); };
+        list.onClick = [this]() { SetFocus(name.edit); };
+        list.create(h, 2);
+        int by = dh - pad - 46;
+        list.place(rc(pad, y, dw - pad, by - 14));
+        HWND ok = makeBtn(h, 10, L"انتخاب", BK_PRIMARY, true, th::card);
+        bNew = makeBtn(h, 12, L"+ شخص جدید", BK_NEUTRAL, true, th::card);
+        HWND no = makeBtn(h, 11, L"انصراف", BK_NEUTRAL, true, th::card);
+        MoveWindow(ok, pad, by, 130, 46, TRUE);
+        MoveWindow(bNew, pad + 142, by, 150, 46, TRUE);
+        MoveWindow(no, pad + 304, by, 100, 46, TRUE);
+        name.onKey([this](UINT m, WPARAM w, LPARAM) {
+            if (m != WM_KEYDOWN) return false;
+            if (w == VK_DOWN) { list.moveSel(1); return true; }
+            if (w == VK_UP) { list.moveSel(-1); return true; }
+            return false;
+        });
+        refresh();
+        name.focus();
+    }
+    void body(HDC dc, const RECT& r) override {
+        drawText(dc, info, rc(pad, titleH + 10, r.right - pad, titleH + 40), th::fBase, th::muted, TR);
+    }
+    void choose(int r) {
+        if (r < 0 || r >= (int)view.size()) return;
+        picked = view[r];
+        end(1);
+    }
+    void createNew() {
+        ws t = trim(name.text());
+        if (t.empty()) return;
+        Debtor* d = g_store.debtorByName(t);
+        picked = d ? d->id : g_store.addDebtor(t);
+        end(1);
+    }
+    void command(int id, int code, HWND) override {
+        if (id == 1 && code == EN_CHANGE) refresh();
+        else if (id == 10) { if (list.sel >= 0) choose(list.sel); else createNew(); }
+        else if (id == 12) createNew();
+        else if (id == 11) end(0);
+    }
+    void onEnter(HWND) override {
+        ws scanned;
+        if (name.takeScan(scanned)) { MessageBeep(MB_ICONEXCLAMATION); return; }   // a barcode is not a name
+        if (list.sel >= 0) choose(list.sel); else createNew();
+    }
+};
+
+// One line of text (used for a new person's name).
+struct NameDlg : Dialog {
+    Field f;
+    ws label, value, err;
+    void build() override {
+        f.create(h, 1, th::fInput, L"", EM_TEXT, true);
+        fields.push_back(&f);
+        f.place(rc(pad, titleH + 46, dw - pad, titleH + 46 + 50));
+        HWND ok = makeBtn(h, 10, L"ذخیره", BK_GREEN, true, th::card);
+        HWND no = makeBtn(h, 11, L"انصراف", BK_NEUTRAL, true, th::card);
+        int by = dh - pad - 46;
+        MoveWindow(ok, pad, by, 150, 46, TRUE);
+        MoveWindow(no, pad + 162, by, 110, 46, TRUE);
+        f.focus();
+    }
+    void body(HDC dc, const RECT& r) override {
+        drawText(dc, label, rc(pad, titleH + 14, r.right - pad, titleH + 40), th::fBaseB, th::text, TR);
+        if (!err.empty()) drawText(dc, err, rc(pad, titleH + 100, r.right - pad, titleH + 128), th::fBase, th::red, TR);
+    }
+    void accept() {
+        ws scanned;
+        if (f.takeScan(scanned)) { MessageBeep(MB_ICONEXCLAMATION); return; }
+        ws t = trim(f.text());
+        if (t.empty()) { err = L"نام را بنویسید"; redraw(); return; }
+        if (g_store.debtorByName(t)) { err = L"شخصی با این نام قبلاً ثبت شده است"; redraw(); return; }
+        value = t;
+        end(1);
+    }
+    void command(int id, int, HWND) override {
+        if (id == 10) accept();
+        else if (id == 11) end(0);
+    }
+    void onEnter(HWND) override { accept(); }
+};
+
+// Something a person took (free text: it does not have to be in the product list).
+struct DebtItemDlg : Dialog {
+    Field fName, fPrice, fQty;
+    ws person, err, outName;
+    i64 outPrice = 0;
+    int outQty = 1;
+    void build() override {
+        fName.create(h, 1, th::fInput, L"مثلاً: نان، یا بارکد کالا را اسکن کنید", EM_TEXT, true);
+        fPrice.create(h, 2, th::fInput, L"قیمت هر عدد", EM_MONEY, false);
+        fQty.create(h, 3, th::fInput, L"", EM_INT, false);
+        fields.push_back(&fName);
+        fields.push_back(&fPrice);
+        fields.push_back(&fQty);
+        int y = titleH + 16;
+        fName.place(rc(pad, y + 26, dw - pad, y + 26 + 50));
+        y += 26 + 50 + 12;
+        fPrice.place(rc(pad + 132, y + 26, dw - pad, y + 26 + 50));
+        fQty.place(rc(pad, y + 26, pad + 120, y + 26 + 50));
+        fQty.set(num(1));
+        HWND ok = makeBtn(h, 10, L"افزودن به حساب", BK_GREEN, true, th::card);
+        HWND no = makeBtn(h, 11, L"انصراف", BK_NEUTRAL, true, th::card);
+        int by = dh - pad - 48;
+        MoveWindow(ok, pad, by, 190, 48, TRUE);
+        MoveWindow(no, pad + 202, by, 110, 48, TRUE);
+        fName.focus();
+    }
+    void body(HDC dc, const RECT& r) override {
+        int y = titleH + 16, x1 = r.right - pad;
+        drawText(dc, L"چه چیزی برد؟", rc(pad, y, x1, y + 24), th::fBaseB, th::text, TR);
+        y += 26 + 50 + 12;
+        drawText(dc, priceTitle(L"قیمت هر عدد"), rc(pad + 132, y, x1, y + 24), th::fBaseB, th::text, TR);
+        drawText(dc, L"تعداد", rc(pad, y, pad + 120, y + 24), th::fBaseB, th::text, TR);
+        y += 26 + 50;
+        if (!err.empty()) drawText(dc, err, rc(pad, y + 4, x1, y + 32), th::fBase, th::red, TR);
+    }
+    void setErr(const ws& e) { err = e; redraw(); }
+    void fillFrom(Product* p) {
+        fName.set(p->name);
+        fPrice.set(money(p->price));
+        setErr(L"");
+        fQty.focus(true);
+    }
+    void save() {
+        ws name = trim(fName.text());
+        if (name.empty()) { setErr(L"بنویسید چه چیزی برده است"); fName.focus(); return; }
+        i64 price = parseNum(fPrice.text());
+        if (price <= 0) { setErr(L"قیمت را وارد کنید"); fPrice.focus(); return; }
+        int q = (int)parseNum(fQty.text());
+        outName = name;
+        outPrice = price;
+        outQty = q < 1 ? 1 : q;
+        end(1);
+    }
+    void command(int id, int, HWND) override {
+        if (id == 10) save();
+        else if (id == 11) end(0);
+    }
+    void onEnter(HWND f) override {
+        // a scanned barcode anywhere in this form looks the product up
+        Field* fld = f == fName.edit ? &fName : f == fPrice.edit ? &fPrice : f == fQty.edit ? &fQty : nullptr;
+        ws scanned;
+        if (fld && fld->takeScan(scanned)) {
+            Product* p = g_store.findCode(scanned);
+            if (p) fillFrom(p);
+            else { MessageBeep(MB_ICONEXCLAMATION); setErr(L"این بارکد در لیست کالاها نیست؛ نام و قیمت را بنویسید"); }
+            return;
+        }
+        if (f == fName.edit) {
+            if (parseNum(fPrice.text()) == 0) {      // typed the exact name of a known product: bring its price
+                ws n = normName(fName.text());
+                for (auto& p : g_store.items) if (p.norm == n) { fPrice.set(money(p.price)); break; }
+            }
+            fPrice.focus(true);
+        } else save();
+    }
+};
+
+struct PaymentDlg : Dialog {
+    Field f;
+    i64 balance = 0, value = 0;
+    ws person, err;
+    void build() override {
+        f.create(h, 1, th::fBig, L"", EM_MONEY, false);
+        fields.push_back(&f);
+        f.place(rc(pad, titleH + 82, dw - pad, titleH + 82 + 56));
+        if (balance > 0) f.set(money(balance));
+        HWND ok = makeBtn(h, 10, L"ثبت پرداخت", BK_GREEN, true, th::card);
+        HWND no = makeBtn(h, 11, L"انصراف", BK_NEUTRAL, true, th::card);
+        int by = dh - pad - 48;
+        MoveWindow(ok, pad, by, 170, 48, TRUE);
+        MoveWindow(no, pad + 182, by, 110, 48, TRUE);
+        f.focus(true);
+    }
+    void body(HDC dc, const RECT& r) override {
+        int x1 = r.right - pad;
+        drawText(dc, L"بدهی فعلی " + quoted(person) + L":  " + money(balance) + L" " + unitName(), rc(pad, titleH + 14, x1, titleH + 42), th::fMed, th::muted, TR);
+        drawText(dc, priceTitle(L"چقدر پرداخت کرد؟"), rc(pad, titleH + 50, x1, titleH + 76), th::fBaseB, th::text, TR);
+        if (!err.empty()) drawText(dc, err, rc(pad, titleH + 142, x1, titleH + 170), th::fBase, th::red, TR);
+    }
+    void accept() {
+        ws scanned;
+        if (f.takeScan(scanned)) { MessageBeep(MB_ICONEXCLAMATION); f.focus(true); return; }
+        i64 v = parseNum(f.text());
+        if (v <= 0) { err = L"مبلغ را وارد کنید"; redraw(); f.focus(); return; }
+        value = v;
+        end(1);
+    }
+    void command(int id, int, HWND) override {
+        if (id == 10) accept();
+        else if (id == 11) end(0);
+    }
+    void onEnter(HWND) override { accept(); }
+};
+
+// Waits for one key press (choosing a shortcut key in settings).
+struct KeyDlg : Dialog {
+    ws what, err;
+    int other = 0, value = 0;
+    void build() override {
+        HWND no = makeBtn(h, 11, L"انصراف", BK_NEUTRAL, true, th::card);
+        MoveWindow(no, pad, dh - pad - 46, 120, 46, TRUE);
+        SetFocus(no);
+    }
+    void body(HDC dc, const RECT& r) override {
+        int x1 = r.right - pad, y = titleH + 16;
+        drawText(dc, what, rc(pad, y, x1, y + 30), th::fMedB, th::text, TR);
+        drawText(dc, L"کلید جدید را روی صفحه‌کلید فشار دهید", rc(pad, y + 34, x1, y + 64), th::fMed, th::primary, TR);
+        drawText(dc, L"کلیدهای قابل انتخاب:", rc(pad, y + 74, x1, y + 100), th::fBase, th::muted, TR);
+        drawText(dc, L"F8  F9  F10  F11  F12  Delete  Insert  Home  End  Page Up  Page Down", rc(pad, y + 100, x1, y + 126), th::fBase, th::muted,
+                 DT_RIGHT | DT_END_ELLIPSIS);
+        if (!err.empty()) drawText(dc, err, rc(pad, y + 132, x1, y + 160), th::fBase, th::red, TR);
+    }
+    void command(int id, int, HWND) override { if (id == 11) end(0); }
+    bool preKey(MSG& m) override {
+        int k = (int)m.wParam;
+        if (k == VK_ESCAPE) return false;
+        if (k == VK_SHIFT || k == VK_CONTROL || k == VK_MENU) return true;
+        if (!keyAllowed(k)) err = L"این کلید قابل انتخاب نیست";
+        else if (k == other) err = L"این کلید برای کار دیگری انتخاب شده است";
+        else { value = k; end(1); return true; }
+        MessageBeep(MB_ICONEXCLAMATION);
+        redraw();
+        return true;
+    }
+    LRESULT proc(UINT m, WPARAM w, LPARAM l) override {
+        if (m == WM_SYSKEYDOWN && w == VK_F10) {     // F10 arrives as a system key
+            MSG k = {};
+            k.wParam = w;
+            preKey(k);
+            return 0;
+        }
+        return Dialog::proc(m, w, l);
+    }
+};
+
+void SalePage::toCredit() {
+    if (lines.empty()) return;
+    i64 t = total();
+    PersonPickDlg d;
+    d.title = L"ثبت نسیه";
+    d.info = L"جمع این خرید " + money(t) + L" " + unitName() + L" است. به حساب چه کسی نوشته شود؟";
+    d.dw = 540;
+    d.dh = 540;
+    if (d.run(g_top) == 1 && d.picked) {
+        std::vector<SaleItem> items;
+        for (auto& l : lines) items.push_back({ l.pid, l.name, l.price, l.qty });
+        Debtor* p = g_store.debtor(d.picked);
+        if (p && g_store.addDebts(d.picked, items)) {
+            ws who = p->name;
+            lines.clear();
+            list.sel = -1;
+            update();
+            clearScan();
+            setToast(L"به حساب نسیه‌ی " + quoted(who) + L" نوشته شد", money(t) + L" " + unitName(), false);
+        } else {
+            setToast(L"ثبت نشد!", L"فایل اطلاعات قابل نوشتن نیست", true);
+            MessageBeep(MB_ICONHAND);
+        }
+    }
+    scan.focus();
+}
+
+// ================================================================ pay-later (nesiye) page
+struct CreditPage : Win {
+    Field search;
+    HWND bNew = 0, bAdd = 0, bPay = 0, bDel = 0;
+    ListCtl people, ledger;
+    std::vector<int> view;
+    int curId = 0;
+    bool compact = false;
+    RECT head{}, foot{};
+
+    Debtor* cur() { return g_store.debtor(curId); }
+    void build(HWND parent) {
+        createWin(parent, WS_CHILD | WS_CLIPCHILDREN, 0, 0, 0, 10, 10, L"", L"SWin");
+        search.create(h, 400, th::fInput, L"جستجوی نام شخص…", EM_TEXT, true);
+        fields.push_back(&search);
+        bNew = makeBtn(h, 401, L"+  شخص جدید", BK_PRIMARY, false);
+        bAdd = makeBtn(h, 402, L"+  افزودن کالا", BK_PRIMARY, false);
+        bPay = makeBtn(h, 403, L"ثبت پرداخت", BK_GREEN, false);
+        bDel = makeBtn(h, 404, L"حذف شخص", BK_DANGER_GHOST, false);
+        btnSetFont(bDel, th::fBase);
+        people.rowH = 46;
+        people.cols = { { L"نام", -1, AL_START, CK_TEXT }, { L"", 132, AL_CENTER, CK_TEXT } };
+        people.empty = L"هنوز کسی ثبت نشده است";
+        people.cell = [this](int r, int c) -> ws {
+            Debtor* d = g_store.debtor(view[r]);
+            if (!d) return ws();
+            if (c == 0) return d->name;
+            i64 b = d->balance();
+            return b == 0 ? ws(L"تسویه") : money(b < 0 ? -b : b);
+        };
+        people.style = [this](int r, int c) {
+            if (c != 1) return 0;
+            Debtor* d = g_store.debtor(view[r]);
+            i64 b = d ? d->balance() : 0;
+            return (int)(b > 0 ? (ST_RED | ST_BOLD) : ST_GREEN);
+        };
+        people.onSel = [this](int r) {
+            curId = r >= 0 && r < (int)view.size() ? view[r] : 0;
+            personChanged();
+        };
+        people.onClick = [this]() { search.focus(); };
+        people.create(h, 405);
+        ledger.rowH = 44;
+        ledger.cols = { { L"تاریخ", 196, AL_START, CK_TEXT }, { L"چه چیزی", -1, AL_START, CK_TEXT },
+                        { L"تعداد", 56, AL_CENTER, CK_TEXT }, { L"قیمت", 100, AL_CENTER, CK_TEXT },
+                        { L"جمع", 112, AL_CENTER, CK_TEXT }, { L"حذف", 46, AL_CENTER, CK_BTN } };
+        ledger.cell = [this](int r, int c) -> ws {
+            const DebtEntry* e = entryAt(r);
+            if (!e) return ws();
+            switch (c) {
+            case 0: return compact ? jalaliShort(e->t) : jalaliShort(e->t) + L"   " + clock(e->t);
+            case 1: return e->payment ? ws(L"پرداخت کرد") : e->name;
+            case 2: return e->payment ? ws() : num(e->qty);
+            case 3: return e->payment ? ws() : money(e->price);
+            case 4: return money(e->amount());
+            case 5: return L"\x00D7";
+            }
+            return ws();
+        };
+        ledger.style = [this](int r, int c) {
+            const DebtEntry* e = entryAt(r);
+            bool pay = e && e->payment;
+            if (c == 0) return (int)ST_MUTED;
+            if (c == 1) return pay ? (int)(ST_GREEN | ST_BOLD) : 0;
+            if (c == 4) return (int)(ST_BOLD | (pay ? ST_GREEN : 0));
+            if (c == 5) return (int)ST_DANGER;
+            return 0;
+        };
+        ledger.onBtn = [this](int r, int) { removeEntry(r); };
+        ledger.onClick = [this]() { search.focus(); };
+        ledger.create(h, 406);
+        search.onKey([this](UINT m, WPARAM w, LPARAM) {
+            if (m != WM_KEYDOWN) return false;
+            if (w == VK_DOWN) { people.moveSel(1); return true; }
+            if (w == VK_UP) { people.moveSel(-1); return true; }
+            if (w == VK_ESCAPE) { search.set(L""); return true; }
+            return false;
+        });
+    }
+    const DebtEntry* entryAt(int r) {     // newest first
+        Debtor* d = cur();
+        if (!d) return nullptr;
+        int i = (int)d->entries.size() - 1 - r;
+        return i >= 0 && i < (int)d->entries.size() ? &d->entries[i] : nullptr;
+    }
+    void layout(int W, int H) override {
+        int pad = 16;
+        int pw = W * 32 / 100;
+        if (pw < 250) pw = 250;
+        if (pw > 420) pw = 420;
+        int rx0 = W - pad - pw, rx1 = W - pad;
+        search.place(rc(rx0, pad, rx1, pad + 54));
+        MoveWindow(bNew, rx0, pad + 64, pw, 46, TRUE);
+        people.place(rc(rx0, pad + 120, rx1, H - pad - 30));
+        foot = rc(rx0, H - pad - 26, rx1, H - pad);
+        int lx0 = pad, lx1 = rx0 - 12;
+        head = rc(lx0, pad, lx1, pad + 94);
+        int by = pad + 94 + 10, x = lx1;
+        MoveWindow(bAdd, x - 176, by, 176, 46, TRUE);
+        x -= 176 + 10;
+        MoveWindow(bPay, x - 150, by, 150, 46, TRUE);
+        MoveWindow(bDel, lx0, by, 116, 46, TRUE);
+        compact = lx1 - lx0 < 700;
+        ledger.cols[0].w = compact ? 132 : 196;
+        ledger.cols[3].w = compact ? 0 : 100;
+        ledger.place(rc(lx0, by + 56, lx1, H - pad));
+        ledger.updateScroll();
+    }
+    void paint(HDC dc, const RECT&) override {
+        roundRect(dc, head, 10, th::card, th::lineD);
+        Debtor* d = cur();
+        int x0 = head.left + 20, x1 = head.right - 20;
+        if (!d) {
+            drawText(dc, L"یک نفر را از لیست انتخاب کنید، یا «شخص جدید» را بزنید", rc(x0, head.top, x1, head.bottom), th::fMed, th::faint, TC);
+        } else {
+            int mid = head.left + (head.right - head.left) * 45 / 100;
+            drawText(dc, d->name, rc(mid, head.top + 12, x1, head.top + 52), th::fBig, th::text, TR);
+            drawText(dc, num((int)d->entries.size()) + L" مورد ثبت شده", rc(mid, head.top + 52, x1, head.top + 80), th::fBase, th::muted, TR);
+            i64 b = d->balance();
+            ws label = b > 0 ? priceTitle(L"بدهی") : b < 0 ? priceTitle(L"بیشتر پرداخت کرده") : L"بدهی ندارد";
+            drawText(dc, label, rc(x0, head.top + 10, mid, head.top + 36), th::fBase, th::muted, TL);
+            drawText(dc, b == 0 ? ws(L"تسویه") : money(b < 0 ? -b : b), rc(x0, head.top + 34, mid, head.bottom - 8), th::fLarge, b > 0 ? th::red : th::green, TL);
+        }
+        drawText(dc, L"جمع کل طلب:  " + money(g_store.totalDebt()) + L" " + unitName(), foot, th::fBase, th::muted, TR);
+    }
+    void personChanged() {
+        Debtor* d = cur();
+        ledger.empty = d ? L"هنوز چیزی برای این شخص ثبت نشده" : L"";
+        ledger.top = 0;
+        ledger.sel = -1;
+        ledger.setCount(d ? (int)d->entries.size() : 0);
+        EnableWindow(bAdd, d != nullptr);
+        EnableWindow(bPay, d != nullptr);
+        EnableWindow(bDel, d != nullptr);
+        redraw();
+    }
+    void refresh(int selectId = -1) {
+        if (selectId >= 0) curId = selectId;
+        people.cols[1].title = priceTitle(L"بدهی");
+        people.empty = g_store.debtors.empty() ? L"هنوز کسی ثبت نشده است" : L"کسی با این نام پیدا نشد";
+        view = g_store.searchDebtors(search.text());
+        int s = -1;
+        for (int i = 0; i < (int)view.size(); i++) if (view[i] == curId) s = i;
+        if (s < 0 && !view.empty()) s = 0;
+        curId = s >= 0 ? view[s] : 0;
+        people.sel = -1;
+        people.setCount((int)view.size());
+        people.select(s);
+        people.updateScroll();
+        personChanged();
+    }
+    void newPerson() {
+        NameDlg d;
+        d.title = L"شخص جدید";
+        d.label = L"نام شخص";
+        d.dw = 440;
+        d.dh = Dialog::titleH + 136 + 46 + Dialog::pad;
+        if (d.run(g_top) == 1) {
+            int id = g_store.addDebtor(d.value);
+            search.set(L"");
+            refresh(id);
+        }
+        search.focus();
+    }
+    void addItem() {
+        Debtor* p = cur();
+        if (!p) return;
+        DebtItemDlg d;
+        d.title = L"نسیه برای " + quoted(p->name);
+        d.dw = 500;
+        d.dh = Dialog::titleH + 16 + 88 + 76 + 34 + 48 + Dialog::pad;
+        if (d.run(g_top) == 1) {
+            g_store.addDebts(curId, { { 0, d.outName, d.outPrice, d.outQty } });
+            refresh();
+        }
+        search.focus();
+    }
+    void addPayment() {
+        Debtor* p = cur();
+        if (!p) return;
+        PaymentDlg d;
+        d.title = L"ثبت پرداخت";
+        d.person = p->name;
+        d.balance = p->balance();
+        d.dw = 460;
+        d.dh = Dialog::titleH + 176 + 48 + Dialog::pad;
+        if (d.run(g_top) == 1) {
+            g_store.addPayment(curId, d.value);
+            refresh();
+        }
+        search.focus();
+    }
+    void removeEntry(int r) {
+        const DebtEntry* e = entryAt(r);
+        if (!e) return;
+        int eid = e->id;
+        ws what = e->payment ? L"پرداخت " + money(e->price) + L" " + unitName() : quoted(e->name);
+        if (ask(g_top, L"حذف از حساب", { what + L" از این حساب حذف شود؟", L"این کار برگشت ندارد." }, L"بله، حذف کن", L"خیر", true, false) == 1) {
+            g_store.removeEntry(curId, eid);
+            refresh();
+        }
+        search.focus();
+    }
+    void removePerson() {
+        Debtor* p = cur();
+        if (!p) return;
+        i64 b = p->balance();
+        std::vector<ws> lines = { quoted(p->name) + L" و همه‌ی حسابش حذف شود؟" };
+        if (b > 0) lines.push_back(L"هنوز " + money(b) + L" " + unitName() + L" بدهکار است!");
+        lines.push_back(L"این کار برگشت ندارد.");
+        if (ask(g_top, L"حذف شخص", lines, L"بله، حذف کن", L"خیر", true, false) == 1) {
+            g_store.removeDebtor(curId);
+            refresh(0);
+        }
+        search.focus();
+    }
+    void command(int id, int code, HWND) override {
+        if (id == 400 && code == EN_CHANGE) refresh();
+        else if (id == 401) newPerson();
+        else if (id == 402) addItem();
+        else if (id == 403) addPayment();
+        else if (id == 404) removePerson();
+    }
+    LRESULT proc(UINT m, WPARAM w, LPARAM l) override {
+        if (m == WM_MOUSEWHEEL) {
+            POINT p = { GET_X_LPARAM(l), GET_Y_LPARAM(l) };
+            RECT r;
+            GetWindowRect(people.h, &r);
+            return SendMessageW(PtInRect(&r, p) ? people.h : ledger.h, m, w, l);
+        }
+        if (m == WM_LBUTTONDOWN) { search.focus(); return 0; }
+        return Win::proc(m, w, l);
+    }
+};
+
+// ================================================================ settings page
+struct SettingsPage : Win {
+    HWND bToman = 0, bRial = 0, bKeyDel = 0, bKeyClear = 0, bBackup = 0, bRestore = 0;
+    RECT cards[3]{};
+    ws msg;
+    bool msgErr = false;
+    std::function<void()> onRestored;
+
+    void build(HWND parent) {
+        createWin(parent, WS_CHILD | WS_CLIPCHILDREN, 0, 0, 0, 10, 10, L"", L"SWin");
+        bToman = makeBtn(h, 500, L"تومان", BK_TOGGLE, false, th::card);
+        bRial = makeBtn(h, 501, L"ریال", BK_TOGGLE, false, th::card);
+        bKeyDel = makeBtn(h, 502, L"", BK_NEUTRAL, false, th::card);
+        bKeyClear = makeBtn(h, 503, L"", BK_NEUTRAL, false, th::card);
+        bBackup = makeBtn(h, 504, L"گرفتن پشتیبان", BK_PRIMARY, false, th::card);
+        bRestore = makeBtn(h, 505, L"بازگردانی از پشتیبان", BK_NEUTRAL, false, th::card);
+        btnSetFont(bRestore, th::fBaseB);
+        refresh();
+    }
+    void refresh() {
+        btnSetSel(bToman, !g_cfg.rial);
+        btnSetSel(bRial, g_cfg.rial);
+        btnSetText(bKeyDel, keyName(g_cfg.keyDel));
+        btnSetText(bKeyClear, keyName(g_cfg.keyClear));
+        redraw();
+    }
+    void layout(int W, int H) override {
+        int pad = 16, w = W - 2 * pad;
+        if (w > 860) w = 860;
+        int x1 = W - pad, x0 = x1 - w, y = pad;
+        cards[0] = rc(x0, y, x1, y + 104);
+        MoveWindow(bRial, x0 + 20, y + 30, 120, 46, TRUE);
+        MoveWindow(bToman, x0 + 20 + 130, y + 30, 120, 46, TRUE);
+        y += 104 + 12;
+        cards[1] = rc(x0, y, x1, y + 160);
+        MoveWindow(bKeyDel, x0 + 20, y + 50, 150, 44, TRUE);
+        MoveWindow(bKeyClear, x0 + 20, y + 102, 150, 44, TRUE);
+        y += 160 + 12;
+        cards[2] = rc(x0, y, x1, y + 196);
+        MoveWindow(bBackup, x1 - 20 - 190, y + 104, 190, 48, TRUE);
+        MoveWindow(bRestore, x1 - 20 - 190 - 12 - 210, y + 104, 210, 48, TRUE);
+    }
+    void paint(HDC dc, const RECT&) override {
+        for (auto& c : cards) roundRect(dc, c, 10, th::card, th::lineD);
+        RECT c = cards[0];
+        int x1 = c.right - 20, x0 = c.left + 20;
+        drawText(dc, L"واحد پول", rc(x0 + 280, c.top + 14, x1, c.top + 46), th::fMedB, th::text, TR);
+        drawText(dc, L"فقط نام واحد عوض می‌شود؛ قیمت‌های ثبت‌شده تغییر نمی‌کنند.", rc(x0 + 280, c.top + 50, x1, c.top + 80), th::fBase, th::muted, TR);
+        c = cards[1];
+        drawText(dc, L"کلیدهای میانبر صفحه‌ی فروش", rc(x0, c.top + 12, x1, c.top + 44), th::fMedB, th::text, TR);
+        drawText(dc, L"حذف ردیف انتخاب‌شده", rc(x0 + 170, c.top + 50, x1, c.top + 94), th::fMed, th::text, TR);
+        drawText(dc, L"پاک کردن کل لیست فروش", rc(x0 + 170, c.top + 102, x1, c.top + 146), th::fMed, th::text, TR);
+        drawText(dc, L"برای تغییر، روی کلید بزنید", rc(x0, c.top + 12, x0 + 260, c.top + 44), th::fSmall, th::faint, TL);
+        c = cards[2];
+        drawText(dc, L"پشتیبان‌گیری و انتقال به کامپیوتر دیگر", rc(x0, c.top + 12, x1, c.top + 44), th::fMedB, th::text, TR);
+        drawText(dc, L"«گرفتن پشتیبان» همه‌ی اطلاعات (کالاها، فروش‌ها، نسیه‌ها) را در یک فایل ذخیره می‌کند.", rc(x0, c.top + 46, x1, c.top + 72), th::fBase, th::muted, TR);
+        drawText(dc, L"آن فایل را با فلش به کامپیوتر دیگر ببرید و آن‌جا «بازگردانی از پشتیبان» را بزنید.", rc(x0, c.top + 70, x1, c.top + 96), th::fBase, th::muted, TR);
+        if (!msg.empty()) drawText(dc, msg, rc(x0, c.top + 158, x1, c.top + 188), th::fBaseB, msgErr ? th::red : th::greenD, TR);
+    }
+    void setMsg(const ws& m, bool isErr) { msg = m; msgErr = isErr; redraw(); }
+    void changeKey(bool clearKey) {
+        KeyDlg d;
+        d.title = L"تغییر کلید";
+        d.what = clearKey ? L"کلیدِ «پاک کردن کل لیست فروش»" : L"کلیدِ «حذف ردیف انتخاب‌شده»";
+        d.other = clearKey ? g_cfg.keyDel : g_cfg.keyClear;
+        d.dw = 560;
+        d.dh = Dialog::titleH + 16 + 164 + 46 + Dialog::pad;
+        if (d.run(g_top) == 1) {
+            (clearKey ? g_cfg.keyClear : g_cfg.keyDel) = d.value;
+            g_store.saveSettings();
+            refresh();
+        }
+    }
+    bool pickFile(bool save, wchar_t* file) {
+        OPENFILENAMEW o = {};
+        o.lStructSize = sizeof o;
+        o.hwndOwner = g_top;
+        o.lpstrFilter = L"Sandogh backup (*.sbk)\0*.sbk\0";
+        o.lpstrFile = file;
+        o.nMaxFile = MAX_PATH;
+        o.lpstrDefExt = L"sbk";
+        o.lpstrTitle = save ? L"فایل پشتیبان کجا ذخیره شود؟" : L"فایل پشتیبان را انتخاب کنید";
+        o.Flags = OFN_NOCHANGEDIR | OFN_HIDEREADONLY | OFN_PATHMUSTEXIST | (save ? OFN_OVERWRITEPROMPT : OFN_FILEMUSTEXIST);
+        return (save ? GetSaveFileNameW(&o) : GetOpenFileNameW(&o)) != 0;
+    }
+    void doBackup() {
+        SYSTEMTIME st;
+        GetLocalTime(&st);
+        JDate j = jalaliOf(st);
+        wchar_t file[MAX_PATH];
+        wsprintfW(file, L"Sandogh-poshtiban-%04d-%02d-%02d.sbk", j.y, j.m, j.d);
+        if (!pickFile(true, file)) return;
+        if (g_store.backupTo(file)) setMsg(L"پشتیبان ذخیره شد:  " + ws(file), false);
+        else setMsg(L"پشتیبان ذخیره نشد! جای دیگری را انتخاب کنید.", true);
+    }
+    void doRestore() {
+        wchar_t file[MAX_PATH] = L"";
+        if (!pickFile(false, file)) return;
+        if (ask(g_top, L"بازگردانی از پشتیبان", { L"همه‌ی اطلاعات فعلی این کامپیوتر کنار گذاشته می‌شود", L"و اطلاعات فایل پشتیبان جای آن می‌آید. ادامه می‌دهید؟" },
+                L"بله، بازگردانی کن", L"خیر", true, false) != 1) return;
+        if (g_store.restoreFrom(file)) {
+            if (onRestored) onRestored();
+            refresh();
+            setMsg(L"اطلاعات از فایل پشتیبان بازگردانی شد.", false);
+        } else {
+            setMsg(L"این فایل، پشتیبانِ این برنامه نیست یا خراب است. چیزی تغییر نکرد.", true);
+            MessageBeep(MB_ICONHAND);
+        }
+    }
+    void command(int id, int, HWND) override {
+        if (id == 500 || id == 501) {
+            g_cfg.rial = id == 501;
+            g_store.saveSettings();
+            refresh();
+        } else if (id == 502) changeKey(false);
+        else if (id == 503) changeKey(true);
+        else if (id == 504) doBackup();
+        else if (id == 505) doRestore();
+    }
+};
+
 // ================================================================ main window
 struct MainWin : Win {
     static const int headH = 68;
-    HWND nav[3] = {};
+    static const int NP = 5;
+    HWND nav[NP] = {};
     SalePage sale;
     ProductsPage prods;
     ReportPage rep;
+    CreditPage credit;
+    SettingsPage settings;
     int page = 0;
     RECT clockR{};
 
-    HWND pageWnd(int i) { return i == 0 ? sale.h : i == 1 ? prods.h : rep.h; }
+    HWND pageWnd(int i) { return i == 0 ? sale.h : i == 1 ? prods.h : i == 2 ? rep.h : i == 3 ? credit.h : settings.h; }
     void build() {
         bgc = th::bg;
         createWin(0, WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, 0, CW_USEDEFAULT, CW_USEDEFAULT, 1100, 720, APP_TITLE, L"SWin");
         g_top = h;
-        const wchar_t* names[3] = { L"فروش", L"کالاها", L"گزارش" };
-        const wchar_t* keys[3] = { L"F1", L"F2", L"F3" };
-        for (int i = 0; i < 3; i++) {
-            nav[i] = makeBtn(h, 10 + i, names[i], BK_NAV, false, th::card);
-            btnSetHint(nav[i], keys[i]);
-        }
+        const wchar_t* names[NP] = { L"فروش", L"کالاها", L"گزارش", L"نسیه", L"تنظیمات" };
+        for (int i = 0; i < NP; i++) nav[i] = makeBtn(h, 10 + i, names[i], BK_NAV, false, th::card);
         sale.build(h);
         prods.build(h);
         rep.build(h);
+        credit.build(h);
+        settings.build(h);
+        settings.onRestored = [this]() { sale.syncWithStore(); };
         SetTimer(h, 1, 10000, 0);
         show(0);
     }
     void layout(int W, int H) override {
-        int x = W - 16 - 150;
-        for (int i = 0; i < 3; i++) {
-            MoveWindow(nav[i], x - 132, 11, 132, 46, TRUE);
-            x -= 132 + 8;
+        const wchar_t* keys[NP] = { L"F1", L"F2", L"F3", L"F4", L"F6" };
+        int x = W - 16 - 150, bw = W >= 1000 ? 124 : 100;
+        for (int i = 0; i < NP; i++) {
+            MoveWindow(nav[i], x - bw, 11, bw, 46, TRUE);
+            btnSetHint(nav[i], bw >= 120 ? keys[i] : L"");
+            x -= bw + 6;
         }
         clockR = rc(16, 0, x - 8 > 16 ? x - 8 : 16, headH);
-        for (int i = 0; i < 3; i++) MoveWindow(pageWnd(i), 0, headH, W, H - headH > 0 ? H - headH : 0, TRUE);
+        for (int i = 0; i < NP; i++) MoveWindow(pageWnd(i), 0, headH, W, H - headH > 0 ? H - headH : 0, TRUE);
     }
     void paint(HDC dc, const RECT& r) override {
         fillRect(dc, rc(0, 0, r.right, headH), th::card);
@@ -966,37 +1639,55 @@ struct MainWin : Win {
         drawText(dc, L"صندوق", rc(r.right - 16 - 150, 0, r.right - 16 - 50, headH), th::fBig, th::text, TR);
         SYSTEMTIME now;
         GetLocalTime(&now);
-        wchar_t t[16];
-        wsprintfW(t, L"%02d:%02d", now.wHour, now.wMinute);
         if (clockR.right - clockR.left > 260)
-            drawText(dc, jalaliLong(now) + L"   |   " + faDigits(t), clockR, th::fBase, th::muted, TL);
+            drawText(dc, jalaliLong(now) + L"   |   " + clock(now), clockR, th::fBase, th::muted, TL);
     }
     void show(int i) {
         page = i;
-        for (int k = 0; k < 3; k++) {
+        for (int k = 0; k < NP; k++) {
             btnSetSel(nav[k], k == i);
             ShowWindow(pageWnd(k), k == i ? SW_SHOW : SW_HIDE);
         }
         if (i == 0) sale.syncWithStore();
         else if (i == 1) prods.refresh();
-        else { GetLocalTime(&rep.day); rep.reload(); }
+        else if (i == 2) { GetLocalTime(&rep.day); rep.reload(); }
+        else if (i == 3) credit.refresh();
+        else { settings.msg.clear(); settings.refresh(); }
         focusPage();
     }
     void focusPage() {
         if (page == 0) sale.scan.focus();
         else if (page == 1) prods.search.focus();
-        else SetFocus(rep.inv.h);
+        else if (page == 2) SetFocus(rep.inv.h);
+        else if (page == 3) credit.search.focus();
     }
     void command(int id, int, HWND) override {
-        if (id >= 10 && id <= 12) show(id - 10);
+        if (id >= 10 && id < 10 + NP) show(id - 10);
     }
     bool preKey(MSG& m) {
+        if (m.message == WM_SYSKEYDOWN && m.wParam == VK_F10 && page == 0 &&
+            (g_cfg.keyClear == VK_F10 || g_cfg.keyDel == VK_F10)) {      // F10 arrives as a system key
+            if (g_cfg.keyClear == VK_F10) sale.clearAll();
+            else if (sale.list.sel >= 0) sale.removeLine(sale.list.sel);
+            return true;
+        }
         if (m.message != WM_KEYDOWN) return false;
-        switch (m.wParam) {
+        int k = (int)m.wParam;
+        switch (k) {
         case VK_F1: show(0); return true;
         case VK_F2: show(1); return true;
         case VK_F3: show(2); return true;
+        case VK_F4: show(3); return true;
+        case VK_F6: show(4); return true;
         case VK_F5: if (page == 0) sale.commit(); return true;
+        case VK_F7: if (page == 0) sale.toCredit(); return true;
+        }
+        if (page == 0 && (k == g_cfg.keyClear || k == g_cfg.keyDel)) {
+            // Delete / Home / End / Insert keep their normal job while something is typed in the scan box
+            if (keyIsEditing(k) && GetWindowTextLengthW(sale.scan.edit) != 0) return false;
+            if (k == g_cfg.keyClear) sale.clearAll();
+            else if (sale.list.sel >= 0) sale.removeLine(sale.list.sel);
+            return true;
         }
         return false;
     }
@@ -1101,6 +1792,70 @@ static int selfTest() {
     DeleteFileW((s.dir + L"kala.txt").c_str());
     DeleteFileW(s.monthPath(1405, 9).c_str());
     DeleteFileW(s.monthPath(1405, 10).c_str());
+
+    // pay-later accounts
+    DeleteFileW((s.dir + L"nesiye.txt").c_str());
+    DeleteFileW((s.dir + L"tanzimat.txt").c_str());
+    Store c;
+    c.dir = s.dir;
+    int ali = c.addDebtor(L"علی رضایی"), sara = c.addDebtor(L"سارا");
+    SYSTEMTIME d1 = t1, d2 = t1;
+    d2.wDay = 5;
+    check(c.addDebts(ali, { { 1, L"شیر", 25000, 2 }, { 0, L"نان بربری", 15000, 3 } }, &d1), "add pay-later items");
+    check(c.addDebts(ali, { { 0, L"پنیر", 98000, 1 } }, &d2), "same person, another day");
+    check(c.debtor(ali)->balance() == 193000 && c.debtor(sara)->balance() == 0, "balance");
+    check(c.addPayment(ali, 100000, &d2) && c.debtor(ali)->balance() == 93000, "payment lowers the debt");
+    check(c.totalDebt() == 93000, "total debt");
+    Store c2;
+    c2.dir = s.dir;
+    c2.loadDebts();
+    Debtor* a2 = c2.debtor(ali);
+    check(c2.debtors.size() == 2 && a2 && a2->entries.size() == 4 && a2->balance() == 93000, "reload accounts from disk");
+    check(a2 && a2->entries[1].name == L"نان بربری" && a2->entries[1].qty == 3 && a2->entries[1].t.wDay == 4 && a2->entries[2].t.wDay == 5 && a2->entries[3].payment, "each entry keeps its own date");
+    check(c2.debtorByName(L"علي رضايي") == a2, "find person by name (arabic letters)");
+    check(c2.searchDebtors(L"")[0] == sara && c2.searchDebtors(L"رضا").size() == 1, "search / sort people");
+    check(c2.removeEntry(ali, a2->entries[0].id) && c2.debtor(ali)->balance() == 43000, "remove one entry");
+    check(c2.nextEntry == 5 && c2.nextDebtor == 3, "next ids");
+
+    // settings
+    g_cfg = Settings();
+    g_cfg.rial = true;
+    g_cfg.keyDel = VK_F9;
+    g_cfg.keyClear = VK_F12;
+    c.saveSettings();
+    g_cfg = Settings();
+    check(unitName() == L"تومان" && g_cfg.keyClear == VK_F8 && g_cfg.keyDel == VK_DELETE, "default settings");
+    c.loadSettings();
+    check(g_cfg.rial && unitName() == L"ریال" && g_cfg.keyDel == VK_F9 && g_cfg.keyClear == VK_F12, "settings saved and loaded");
+    check(keyName(VK_F12) == L"F12" && keyName(VK_DELETE) == L"Delete" && !keyAllowed(VK_RETURN) && !keyAllowed('A') && !keyAllowed(VK_F5), "key rules");
+
+    // backup -> wipe -> restore (moving to another computer)
+    Store b1;
+    b1.dir = s.dir;
+    b1.add(L"چای", 250000, { L"111222333" });
+    b1.loadDebts();
+    b1.addSale(its, 173000, &t1);
+    ws bak = s.dir + L"test-backup.sbk";
+    check(b1.backupTo(bak), "write backup file");
+    DeleteFileW((s.dir + L"kala.txt").c_str());
+    DeleteFileW((s.dir + L"nesiye.txt").c_str());
+    DeleteFileW((s.dir + L"tanzimat.txt").c_str());
+    DeleteFileW(s.monthPath(1405, 9).c_str());
+    Store b2;
+    b2.dir = s.dir;
+    b2.reloadAll();
+    check(b2.items.empty() && b2.debtors.empty() && !g_cfg.rial, "wiped");
+    check(b2.restoreFrom(bak), "restore backup");
+    Month rm;
+    check(b2.items.size() == 1 && b2.findCode(L"111222333") && b2.debtors.size() == 2 && b2.debtor(ali)->balance() == 43000 && g_cfg.rial &&
+          b2.loadMonth(1405, 9, rm) && rm.sales.size() == 1 && rm.sales[0].total == 173000, "everything is back after restore");
+    writeFileAtomic(s.dir + L"bad.sbk", "this is not a backup");
+    check(!b2.restoreFrom(s.dir + L"bad.sbk") && b2.items.size() == 1, "a wrong file is refused and nothing changes");
+    writeFileAtomic(s.dir + L"bad.sbk", std::string("SANDOGH-BACKUP\t1\r\nFILE\t..\\evil.txt\t3\r\nabc\r\n"));
+    check(!b2.restoreFrom(s.dir + L"bad.sbk"), "backup with a strange file name is refused");
+    for (const wchar_t* f : { L"kala.txt", L"nesiye.txt", L"tanzimat.txt", L"test-backup.sbk", L"bad.sbk" }) DeleteFileW((s.dir + f).c_str());
+    DeleteFileW(s.monthPath(1405, 9).c_str());
+    g_cfg = Settings();
 
     out += fails ? "RESULT: FAILED\r\n" : "RESULT: OK\r\n";
     writeFileAtomic(g_store.dir + L"selftest.txt", out);
