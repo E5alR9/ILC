@@ -1,4 +1,5 @@
 #include "core.h"
+#include "prince.h"
 #include <algorithm>
 
 Store g_store;
@@ -614,8 +615,12 @@ bool Store::loadDebts() {
             e.id = (int)parseNum(r[2]);
             parseStamp(r[3], r[4], e.t);
             e.price = parseNum(r[5]);
-            if (r[0] == L"E") { e.qty = (int)parseNum(r[6]); e.name = r[7]; }
-            else e.payment = true;
+            if (r[0] == L"E") { e.qty = (int)parseNum(r[6]); e.name = r[7]; e.prince = r.size() > 8 && r[8] == L"p"; }
+            else {
+                e.payment = true;
+                e.prince = r.size() > 6 && r[6] == L"p";
+                if (r.size() > 7) e.name = r[7];
+            }
             if (e.qty < 1) e.qty = 1;
             d->entries.push_back(e);
             if (e.id >= nextEntry) nextEntry = e.id + 1;
@@ -630,8 +635,9 @@ bool Store::saveDebts() {
         out += L"N\t" + std::to_wstring(d.id) + L"\t" + d.name + L"\r\n";
         for (auto& e : d.entries) {
             ws head = std::to_wstring(d.id) + L"\t" + std::to_wstring(e.id) + L"\t" + stamp(e.t) + L"\t" + std::to_wstring(e.price);
-            if (e.payment) out += L"Y\t" + head + L"\r\n";
-            else out += L"E\t" + head + L"\t" + std::to_wstring(e.qty) + L"\t" + e.name + L"\r\n";
+            ws src = e.prince ? L"p" : L"";
+            if (e.payment) out += L"Y\t" + head + (e.prince || !e.name.empty() ? L"\t" + src + L"\t" + e.name : ws()) + L"\r\n";
+            else out += L"E\t" + head + L"\t" + std::to_wstring(e.qty) + L"\t" + e.name + (e.prince ? L"\tp" : L"") + L"\r\n";
         }
     }
     return writeFileAtomic(dir + L"nesiye.txt", toUtf8(out));
@@ -803,5 +809,106 @@ bool Store::restoreFrom(const ws& path) {
     bool ok = true;
     for (auto& f : files) ok = writeFileAtomic(dir + f.first, f.second) && ok;
     reloadAll();
+    return ok;
+}
+
+// ---------------------------------------------------------------- import from Prince
+bool Store::importPrince(const PrinceData& d, bool toToman, ImportStats& st) {
+    st = ImportStats();
+    auto conv = [toToman](i64 rial) -> i64 { return toToman ? (rial >= 0 ? (rial + 5) / 10 : -((-rial + 5) / 10)) : rial; };
+    // keep a copy of what is here now
+    ensureDir(dir + L"backup");
+    SYSTEMTIME now;
+    GetLocalTime(&now);
+    wchar_t keep[96];
+    wsprintfW(keep, L"backup\\ghabl-az-prince-%04d%02d%02d-%02d%02d%02d.sbk", now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond);
+    backupTo(dir + keep);
+
+    // products: same barcode (or, without barcodes, same name) -> take Prince's name and price
+    std::unordered_map<ws, int> byName;
+    for (auto& p : items) if (p.codes.empty()) byName[p.norm] = p.id;
+    for (auto& pp : d.products) {
+        std::vector<ws> codes = cleanCodes(pp.codes);
+        Product* hit = nullptr;
+        for (auto& c : codes) if ((hit = findCode(c))) break;
+        if (!hit && codes.empty()) {
+            auto it = byName.find(normName(pp.name));
+            if (it != byName.end()) hit = find(it->second);
+        }
+        i64 price = conv(pp.price);
+        if (hit) {
+            hit->name = clean(pp.name);
+            hit->price = price;
+            for (auto& c : codes) {
+                auto o = codeMap.find(c);
+                if (o == codeMap.end()) { hit->codes.push_back(c); codeMap[c] = hit->id; }
+            }
+            fillDerived(*hit);
+            st.updated++;
+        } else {
+            Product p;
+            p.id = nextPid++;
+            p.name = clean(pp.name);
+            p.price = price;
+            for (auto& c : codes) if (!codeMap.count(c)) { p.codes.push_back(c); codeMap[c] = p.id; }
+            fillDerived(p);
+            idIndex[p.id] = (int)items.size();
+            items.push_back(p);
+            if (p.codes.empty()) byName[p.norm] = p.id;
+            st.added++;
+        }
+    }
+    reindex();
+    bool ok = saveProducts();
+
+    // pay-later: Prince's part of each account is replaced, entries typed here are kept
+    for (auto& person : d.people) {
+        Debtor* db = debtorByName(person.name);
+        if (!db) {
+            Debtor nd;
+            nd.id = nextDebtor++;
+            nd.name = clean(person.name);
+            nd.norm = normName(nd.name);
+            nd.skey = sortKey(nd.norm);
+            debtors.push_back(nd);
+            db = &debtors.back();
+        }
+        auto& es = db->entries;
+        es.erase(std::remove_if(es.begin(), es.end(), [](const DebtEntry& e) { return e.prince; }), es.end());
+        i64 sum = 0;
+        for (auto& l : person.lines) {
+            DebtEntry e;
+            e.id = nextEntry++;
+            e.t = l.t;
+            e.payment = l.payment;
+            e.name = clean(l.name);
+            e.price = conv(l.price);
+            e.qty = l.payment ? 1 : (l.qty < 1 ? 1 : l.qty);
+            e.prince = true;
+            sum += e.payment ? -e.amount() : e.amount();
+            es.push_back(e);
+            st.lines++;
+        }
+        i64 want = conv(person.balance);
+        if (sum != want) {          // rounding rial -> toman: keep Prince's total exact
+            DebtEntry e;
+            e.id = nextEntry++;
+            e.t = person.lines.empty() ? now : person.lines.back().t;
+            e.payment = sum > want;
+            e.name = L"گرد کردن";
+            e.price = sum > want ? sum - want : want - sum;
+            e.prince = true;
+            es.push_back(e);
+        }
+        std::stable_sort(es.begin(), es.end(), [](const DebtEntry& a, const DebtEntry& b) {
+            FILETIME fa, fb;
+            SystemTimeToFileTime(&a.t, &fa);
+            SystemTimeToFileTime(&b.t, &fb);
+            return CompareFileTime(&fa, &fb) < 0;
+        });
+        st.people++;
+        st.debt += want;
+    }
+    ok = saveDebts() && ok;
     return ok;
 }

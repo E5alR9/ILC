@@ -1,5 +1,6 @@
 // Sandogh - a simple Persian point-of-sale for small shops (barcode scanner friendly).
 #include "ui.h"
+#include "prince.h"
 #include <windowsx.h>
 #include <commdlg.h>
 #include <algorithm>
@@ -1279,7 +1280,7 @@ struct CreditPage : Win {
             if (!e) return ws();
             switch (c) {
             case 0: return compact ? jalaliShort(e->t) : jalaliShort(e->t) + L"   " + clock(e->t);
-            case 1: return e->payment ? ws(L"پرداخت کرد") : e->name;
+            case 1: return e->payment ? (e->name.empty() ? ws(L"پرداخت کرد") : e->name) : e->name;
             case 2: return e->payment ? ws() : num(e->qty);
             case 3: return e->payment ? ws() : money(e->price);
             case 4: return money(e->amount());
@@ -1321,6 +1322,7 @@ struct CreditPage : Win {
         int rx0 = W - pad - pw, rx1 = W - pad;
         search.place(rc(rx0, pad, rx1, pad + 54));
         MoveWindow(bNew, rx0, pad + 64, pw, 46, TRUE);
+        people.cols[1].w = pw < 320 ? 118 : 132;
         people.place(rc(rx0, pad + 120, rx1, H - pad - 30));
         foot = rc(rx0, H - pad - 26, rx1, H - pad);
         int lx0 = pad, lx1 = rx0 - 12;
@@ -1464,8 +1466,49 @@ struct CreditPage : Win {
 };
 
 // ================================================================ settings page
+// reads a Prince backup in the background, with a progress bar
+struct PrinceReadDlg : Dialog {
+    volatile LONG pct = 0, finished = 0;
+    ws path;
+    PrinceData* data = nullptr;
+    HANDLE worker = 0;
+    static DWORD WINAPI work(LPVOID p) {
+        PrinceReadDlg* d = (PrinceReadDlg*)p;
+        readPrince(d->path, *d->data, &d->pct);
+        InterlockedExchange(&d->finished, 1);
+        return 0;
+    }
+    void build() override {
+        SetTimer(h, 1, 150, 0);
+        worker = CreateThread(0, 0, work, this, 0, 0);
+        if (!worker) work(this);
+    }
+    void body(HDC dc, const RECT& r) override {
+        int x1 = r.right - pad, y = titleH + 18;
+        drawText(dc, L"فایل پشتیبان پرنس در حال خواندن است…", rc(pad, y, x1, y + 30), th::fMed, th::text, TR);
+        drawText(dc, L"چند لحظه صبر کنید؛ فایل‌های بزرگ ممکن است یکی دو دقیقه طول بکشند.", rc(pad, y + 34, x1, y + 60), th::fBase, th::muted, TR);
+        RECT bar = rc(pad, y + 78, x1, y + 96);
+        roundRect(dc, bar, 8, th::line, th::line);
+        int w = (int)((bar.right - bar.left) * pct / 100);
+        if (w > 16) roundRect(dc, rc(bar.right - w, bar.top, bar.right, bar.bottom), 8, th::primary, th::primary);
+        drawText(dc, num(pct) + L"٪", rc(pad, y + 102, x1, y + 128), th::fBase, th::muted, TC);
+    }
+    void onCancel() override {}
+    LRESULT proc(UINT m, WPARAM w, LPARAM l) override {
+        if (m == WM_TIMER) {
+            if (finished) {
+                KillTimer(h, 1);
+                if (worker) { WaitForSingleObject(worker, INFINITE); CloseHandle(worker); worker = 0; }
+                end(1);
+            } else redraw();
+            return 0;
+        }
+        return Dialog::proc(m, w, l);
+    }
+};
+
 struct SettingsPage : Win {
-    HWND bToman = 0, bRial = 0, bKeyDel = 0, bKeyClear = 0, bBackup = 0, bRestore = 0;
+    HWND bToman = 0, bRial = 0, bKeyDel = 0, bKeyClear = 0, bBackup = 0, bRestore = 0, bPrince = 0;
     RECT cards[3]{};
     ws msg;
     bool msgErr = false;
@@ -1480,6 +1523,8 @@ struct SettingsPage : Win {
         bBackup = makeBtn(h, 504, L"گرفتن پشتیبان", BK_PRIMARY, false, th::card);
         bRestore = makeBtn(h, 505, L"بازگردانی از پشتیبان", BK_NEUTRAL, false, th::card);
         btnSetFont(bRestore, th::fBaseB);
+        bPrince = makeBtn(h, 506, L"وارد کردن از پرنس", BK_NEUTRAL, false, th::card);
+        btnSetFont(bPrince, th::fBaseB);
         refresh();
     }
     void refresh() {
@@ -1504,6 +1549,7 @@ struct SettingsPage : Win {
         cards[2] = rc(x0, y, x1, y + 196);
         MoveWindow(bBackup, x1 - 20 - 190, y + 104, 190, 48, TRUE);
         MoveWindow(bRestore, x1 - 20 - 190 - 12 - 210, y + 104, 210, 48, TRUE);
+        MoveWindow(bPrince, x1 - 20 - 190 - 12 - 210 - 12 - 200, y + 104, 200, 48, TRUE);
     }
     void paint(HDC dc, const RECT&) override {
         for (auto& c : cards) roundRect(dc, c, 10, th::card, th::lineD);
@@ -1572,7 +1618,51 @@ struct SettingsPage : Win {
             MessageBeep(MB_ICONHAND);
         }
     }
+    void doPrince() {
+        wchar_t file[MAX_PATH] = L"";
+        OPENFILENAMEW o = {};
+        o.lStructSize = sizeof o;
+        o.hwndOwner = g_top;
+        o.lpstrFilter = L"Prince backup (*.zip, *.bak)\0*.zip;*.bak\0All files (*.*)\0*.*\0";
+        o.lpstrFile = file;
+        o.nMaxFile = MAX_PATH;
+        o.lpstrTitle = L"فایل پشتیبان پرنس را انتخاب کنید";
+        o.Flags = OFN_NOCHANGEDIR | OFN_HIDEREADONLY | OFN_PATHMUSTEXIST | OFN_FILEMUSTEXIST;
+        if (!GetOpenFileNameW(&o)) return;
+        PrinceData data;
+        PrinceReadDlg rd;
+        rd.title = L"وارد کردن از پرنس";
+        rd.path = file;
+        rd.data = &data;
+        rd.dw = 600;
+        rd.dh = Dialog::titleH + 18 + 132 + Dialog::pad;
+        rd.run(g_top);
+        if (!data.error.empty()) {
+            setMsg(data.error, true);
+            info(g_top, L"وارد کردن از پرنس", { L"فایل خوانده نشد:", data.error });
+            return;
+        }
+        i64 debt = 0;
+        for (auto& p : data.people) debt += p.balance;
+        if (!g_cfg.rial) debt = (debt + 5) / 10;
+        std::vector<ws> lines = {
+            L"در این فایل " + num((i64)data.products.size()) + L" کالا و " + num(data.barcodes) + L" بارکد هست،",
+            L"و " + num((i64)data.people.size()) + L" حساب نسیه با جمع طلب " + money(debt) + L" " + unitName() + L".",
+            g_cfg.rial ? ws(L"قیمت‌ها همان ریالِ پرنس می‌ماند.") : ws(L"قیمت‌های پرنس ریال است و به تومان تبدیل می‌شود."),
+            L"کالایی که بارکدش این‌جا هست، نام و قیمتش به‌روز می‌شود.",
+            L"نسیه‌هایی که خودتان این‌جا ثبت کرده‌اید، سر جایش می‌ماند.",
+            L"وارد شود؟" };
+        if (ask(g_top, L"وارد کردن از پرنس", lines, L"بله، وارد کن", L"خیر", false, true) != 1) return;
+        SetCursor(LoadCursor(0, IDC_WAIT));
+        ImportStats st;
+        bool ok = g_store.importPrince(data, !g_cfg.rial, st);
+        if (onRestored) onRestored();
+        refresh();
+        if (!ok) { setMsg(L"در ذخیره‌ی اطلاعات مشکلی پیش آمد! پوشه‌ی data قابل نوشتن نیست.", true); return; }
+        setMsg(L"از پرنس وارد شد:  " + num(st.added) + L" کالای جدید،  " + num(st.updated) + L" کالا به‌روز شد،  " + num(st.people) + L" حساب نسیه.", false);
+    }
     void command(int id, int, HWND) override {
+        if (id == 506) { doPrince(); return; }
         if (id == 500 || id == 501) {
             g_cfg.rial = id == 501;
             g_store.saveSettings();
@@ -1857,6 +1947,50 @@ static int selfTest() {
     DeleteFileW(s.monthPath(1405, 9).c_str());
     g_cfg = Settings();
 
+    // import from Prince (data as the Prince reader hands it over, in rial)
+    {
+        for (const wchar_t* f : { L"kala.txt", L"nesiye.txt" }) DeleteFileW((s.dir + f).c_str());
+        Store p;
+        p.dir = s.dir;
+        p.reloadAll();
+        int mine = p.add(L"شیر قدیمی", 20000, { L"6260001000011" });
+        int sara = p.addDebtor(L"سارا");
+        p.addDebts(sara, { { 0, L"نان", 5000, 2 } });
+        PrinceData pd;
+        PrinceProduct a; a.name = L"شیر کاکائو"; a.price = 285000; a.codes = { L"6260001000011", L"6260001000028" };
+        PrinceProduct b; b.name = L"پفک"; b.price = 110005; b.codes = { L"6260009000009" };
+        PrinceProduct c; c.name = L"نان لواش"; c.price = 8000;
+        pd.products = { a, b, c };
+        PrincePerson ps; ps.name = L"سارا";
+        PrinceLine l1; l1.t = t1; l1.name = L"پفک"; l1.price = 110005; l1.qty = 2;
+        PrinceLine l2; l2.t = t2; l2.payment = true; l2.name = L"تسویه"; l2.price = 100000;
+        ps.lines = { l1, l2 };
+        ps.balance = 120010;
+        pd.people = { ps };
+        ImportStats st;
+        check(p.importPrince(pd, true, st) && st.added == 2 && st.updated == 1 && st.people == 1, "prince import: counts");
+        Product* m = p.find(mine);
+        check(m && m->name == L"شیر کاکائو" && m->price == 28500 && m->codes.size() == 2 && p.findCode(L"6260001000028") == m, "prince import: same barcode updates the product, rial -> toman");
+        check(p.findCode(L"6260009000009") && p.findCode(L"6260009000009")->price == 11001, "prince import: new product");
+        Debtor* d = p.debtorByName(L"سارا");
+        check(d && d->balance() == 10000 + 12001, "prince import: account keeps own entries and adds Prince's (exact total)");
+        check(p.importPrince(pd, true, st) && p.items.size() == 3 && p.debtorByName(L"سارا")->balance() == 22001, "prince import twice: nothing doubles");
+        Store q;
+        q.dir = s.dir;
+        q.reloadAll();
+        Debtor* qd = q.debtorByName(L"سارا");
+        int fromPrince = 0;
+        bool named = false;
+        for (auto& e : qd->entries) { fromPrince += e.prince; if (e.payment && e.name == L"تسویه") named = true; }
+        check(qd->balance() == 22001 && fromPrince >= 2 && named, "prince entries saved and loaded");
+        PrinceData bad;
+        check(!readPrince(s.dir + L"nesiye.txt", bad, nullptr) && !bad.error.empty(), "a file that is not a Prince backup is refused");
+        for (const wchar_t* f : { L"kala.txt", L"nesiye.txt" }) DeleteFileW((s.dir + f).c_str());
+        WIN32_FIND_DATAW fd;
+        HANDLE fh = FindFirstFileW((s.dir + L"backup\\ghabl-az-prince-*").c_str(), &fd);
+        if (fh != INVALID_HANDLE_VALUE) { do DeleteFileW((s.dir + L"backup\\" + fd.cFileName).c_str()); while (FindNextFileW(fh, &fd)); FindClose(fh); }
+    }
+
     out += fails ? "RESULT: FAILED\r\n" : "RESULT: OK\r\n";
     writeFileAtomic(g_store.dir + L"selftest.txt", out);
     return fails ? 1 : 0;
@@ -1867,7 +2001,7 @@ static MainWin g_main;
 
 int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR cmd, int) {
     HANDLE mx = CreateMutexW(0, TRUE, L"SandoghShopAppMutex");
-    bool test = cmd && wcsstr(cmd, L"--selftest");
+    bool test = cmd && (wcsstr(cmd, L"--selftest") || wcsstr(cmd, L"--prince "));
     if (!test && mx && GetLastError() == ERROR_ALREADY_EXISTS) {
         HWND other = FindWindowW(L"SWin", APP_TITLE);
         if (other) {
@@ -1881,7 +2015,30 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR cmd, int) {
                     MB_OK | MB_ICONERROR | MB_RTLREADING | MB_RIGHT);
         return 1;
     }
-    if (test) return selfTest();
+    if (cmd && wcsstr(cmd, L"--selftest")) return selfTest();
+    if (const wchar_t* pt = cmd ? wcsstr(cmd, L"--prince ") : nullptr) {    // developer check: read a Prince backup and import it
+        ws path = trim(ws(pt + 9));
+        if (!path.empty() && path[0] == L'"') path = path.substr(1, path.find(L'"', 1) - 1);
+        PrinceData d;
+        DWORD t0 = GetTickCount();
+        bool ok = readPrince(path, d, nullptr);
+        DWORD t1 = GetTickCount();
+        ws o = L"ok " + std::to_wstring(ok) + L" err " + d.error + L" ms " + std::to_wstring(t1 - t0) + L"\r\n";
+        o += L"products " + std::to_wstring(d.products.size()) + L" barcodes " + std::to_wstring(d.barcodes) + L" people " + std::to_wstring(d.people.size()) + L"\r\n";
+        for (size_t i = 0; i < d.products.size() && i < 5; i++) o += L"P " + d.products[i].name + L" " + std::to_wstring(d.products[i].price) + L" " + (d.products[i].codes.empty() ? ws() : d.products[i].codes[0]) + L"\r\n";
+        for (auto& p : d.people) {
+            o += L"N " + p.name + L"\t" + std::to_wstring(p.balance) + L"\t" + std::to_wstring(p.lines.size()) + L"\r\n";
+            for (size_t i = 0; i < p.lines.size() && i < 3; i++)
+                o += L"   " + jalaliShort(p.lines[i].t) + L" " + (p.lines[i].payment ? L"-" : L"+") + p.lines[i].name + L" " + std::to_wstring(p.lines[i].qty) + L" x " + std::to_wstring(p.lines[i].price) + L"\r\n";
+        }
+        if (ok) {
+            ImportStats st;
+            bool ok2 = g_store.importPrince(d, !g_cfg.rial, st);
+            o += L"import " + std::to_wstring(ok2) + L" added " + std::to_wstring(st.added) + L" updated " + std::to_wstring(st.updated) + L" people " + std::to_wstring(st.people) + L" lines " + std::to_wstring(st.lines) + L" debt " + std::to_wstring(st.debt) + L" total " + std::to_wstring(g_store.totalDebt()) + L"\r\n";
+        }
+        writeFileAtomic(g_store.dir + L"prince-test.txt", toUtf8(o));
+        return ok ? 0 : 1;
+    }
     initUi();
     g_main.build();
     ShowWindow(g_main.h, SW_SHOWMAXIMIZED);

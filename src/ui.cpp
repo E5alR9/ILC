@@ -1,4 +1,5 @@
 #include "ui.h"
+#include <algorithm>
 #include <windowsx.h>
 #include <commctrl.h>
 #include <usp10.h>
@@ -950,6 +951,16 @@ int ask(HWND owner, const ws& title, const std::vector<ws>& lines, const ws& yes
     d.danger = danger;
     d.defYes = defaultYes;
     d.dw = 470;
+    {   // wide enough for the longest line (within the screen)
+        HDC dc = GetDC(0);
+        int w = 0;
+        for (auto& l : lines) w = std::max(w, textWidth(dc, l, th::fMedB));
+        ReleaseDC(0, dc);
+        RECT wa;
+        SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
+        int maxW = std::min(860, (int)(wa.right - wa.left) - 40);
+        d.dw = std::max(470, std::min(maxW, w + 2 * Dialog::pad + 16));
+    }
     d.dh = Dialog::titleH + 18 + (int)lines.size() * 34 + 22 + 46 + Dialog::pad;
     return d.run(owner);
 }

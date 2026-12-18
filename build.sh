@@ -8,7 +8,7 @@ FLAGS="-std=c++17 -O2 -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-ini
 LIBS="-lusp10 -lcomdlg32 -lcomctl32 -lgdi32 -luser32 -lkernel32"
 for ARCH in i686 x86_64; do
   ${ARCH}-w64-mingw32-windres -I res res/app.rc -O coff -o build/res-${ARCH}.o
-  ${ARCH}-w64-mingw32-g++ $FLAGS src/core.cpp src/ui.cpp src/app.cpp build/res-${ARCH}.o -o build/Sandogh-${ARCH}.exe $LIBS
+  ${ARCH}-w64-mingw32-g++ $FLAGS src/core.cpp src/ui.cpp src/app.cpp src/prince.cpp build/res-${ARCH}.o -o build/Sandogh-${ARCH}.exe $LIBS
 done
 cp build/Sandogh-i686.exe dist/Sandogh.exe
 ls -la build/*.exe dist/Sandogh.exe

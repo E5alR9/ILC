@@ -71,6 +71,7 @@ struct DebtEntry {
     ws name;
     i64 price = 0;             // unit price, or the paid amount
     int qty = 1;
+    bool prince = false;       // came from a Prince backup (replaced on the next import)
     i64 amount() const { return payment ? price : price * qty; }
 };
 struct Debtor {
@@ -100,6 +101,9 @@ struct Month {
     std::vector<Sale> sales;
     int nextId = 1;
 };
+
+struct PrinceData;
+struct ImportStats { int added = 0, updated = 0, people = 0, lines = 0; i64 debt = 0; };
 
 struct Store {
     ws dir;                                  // data folder, with trailing backslash
@@ -147,6 +151,9 @@ struct Store {
     bool backupTo(const ws& path);
     bool restoreFrom(const ws& path);
     void reloadAll();
+
+    // bring products and pay-later accounts over from the Prince program (see prince.h)
+    bool importPrince(const PrinceData& d, bool toToman, ImportStats& st);
 
     void reindex();
     void backup();
