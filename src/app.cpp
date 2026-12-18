@@ -1567,6 +1567,7 @@ struct SettingsPage : Win {
         drawText(dc, L"«گرفتن پشتیبان» همه‌ی اطلاعات (کالاها، فروش‌ها، نسیه‌ها) را در یک فایل ذخیره می‌کند.", rc(x0, c.top + 46, x1, c.top + 72), th::fBase, th::muted, TR);
         drawText(dc, L"آن فایل را با فلش به کامپیوتر دیگر ببرید و آن‌جا «بازگردانی از پشتیبان» را بزنید.", rc(x0, c.top + 70, x1, c.top + 96), th::fBase, th::muted, TR);
         if (!msg.empty()) drawText(dc, msg, rc(x0, c.top + 158, x1, c.top + 188), th::fBaseB, msgErr ? th::red : th::greenD, TR);
+        drawText(dc, L"ساخته‌شده توسط کسری", rc(x0, c.bottom + 14, x1, c.bottom + 44), th::fBase, th::faint, TC);
     }
     void setMsg(const ws& m, bool isErr) { msg = m; msgErr = isErr; redraw(); }
     void changeKey(bool clearKey) {
